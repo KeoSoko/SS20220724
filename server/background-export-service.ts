@@ -127,7 +127,52 @@ export async function getBackgroundExportJob(userId: number, id: string) {
   return job ?? null;
 }
 
+// Explicit owner-authorized retry creates a different job/file namespace. Never
+// reset attempt_count: a late worker must not regain a previously used fence.
+export async function retryBackgroundExportJob(userId: number, id: string) {
+  await ensureBackgroundExportSchema();
+  const job = await db.transaction(async tx => {
+    const [previous] = await tx.select().from(exportJobs)
+      .where(and(eq(exportJobs.userId, userId), eq(exportJobs.id, id)))
+      .for("update");
+    if (!previous) return null;
+    if (previous.status !== "failed") throw new ExportRetryConflictError();
+    const retryId = (previous.resultSummary as any)?.retryJobId;
+    if (typeof retryId === "string") {
+      const [existing] = await tx.select().from(exportJobs)
+        .where(and(eq(exportJobs.userId, userId), eq(exportJobs.id, retryId)));
+      return existing ?? null;
+    }
+    const [created] = await tx.insert(exportJobs).values({
+      id: randomUUID(), userId, type: previous.type,
+      parameters: validateBackgroundExportRequest(previous.parameters),
+    }).returning();
+    await tx.update(exportJobs).set({
+      resultSummary: { ...(previous.resultSummary as object ?? {}), retryJobId: created.id },
+      updatedAt: new Date(),
+    }).where(eq(exportJobs.id, previous.id));
+    return created;
+  });
+  if (!job) return null;
+  void processBackgroundExportQueue();
+  return publicJob(job);
+}
+
+export class ExportRetryConflictError extends Error {
+  constructor() { super("Only failed exports can be retried"); }
+}
+
 async function claimNextJob() {
+  // A process interrupted on its final attempt never executes its catch block.
+  // End that abandoned attempt explicitly instead of leaving it unclaimable.
+  await db.execute(sql`
+    UPDATE export_jobs
+       SET status = 'failed', error_message = 'attempt_limit_exhausted',
+           lease_expires_at = NULL, updated_at = now()
+     WHERE attempt_count >= ${MAX_ATTEMPTS}
+       AND (status = 'queued' OR
+         (status = 'processing' AND (lease_expires_at < now() OR lease_expires_at IS NULL)))
+  `);
   const result = await db.execute(sql`
     UPDATE export_jobs
        SET status = 'processing',
@@ -208,6 +253,7 @@ async function processClaimedJob(job: any): Promise<boolean> {
          SET lease_expires_at = now() + (${LEASE_MINUTES} * interval '1 minute'),
              updated_at = now()
        WHERE id = ${job.id} AND status = 'processing' AND attempt_count = ${job.attempt_count}
+         AND lease_expires_at > now()
        RETURNING id
     `);
     if (!updatedAnyRow(result)) {
@@ -234,6 +280,7 @@ async function processClaimedJob(job: any): Promise<boolean> {
              completed_at = now(), expires_at = now() + (${FILE_LIFETIME_DAYS} * interval '1 day'),
              lease_expires_at = NULL, updated_at = now()
        WHERE id = ${job.id} AND status = 'processing' AND attempt_count = ${job.attempt_count}
+         AND lease_expires_at > now()
        RETURNING id
     `);
     if (!updatedAnyRow(completion)) {
@@ -255,6 +302,7 @@ async function processClaimedJob(job: any): Promise<boolean> {
          SET status = ${finalFailure ? "failed" : "queued"}, error_message = ${message.slice(0, 500)},
              lease_expires_at = NULL, updated_at = now()
        WHERE id = ${job.id} AND status = 'processing' AND attempt_count = ${job.attempt_count}
+         AND lease_expires_at > now()
     `);
     logger.error(`Export job ${job.id} failed${finalFailure ? " permanently" : "; queued for retry"}: ${message}`);
     return false;

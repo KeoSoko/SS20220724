@@ -57,9 +57,12 @@ import {
   createBackgroundExportJob,
   getBackgroundExportJob,
   listBackgroundExportJobs,
+  retryBackgroundExportJob,
+  ExportRetryConflictError,
 } from "./background-export-service";
 import { emailService } from "./email-service";
 import { notifyRenewalFailureAdmin } from "./billing-admin-alerts";
+import { exportRequestDiagnostics, logExportDownloadFailure } from "./export-request-diagnostics";
 import { taxService } from "./tax-service";
 import { taxAIAssistant } from "./tax-ai-assistant";
 import { aiEmailAssistant } from "./ai-email-assistant";
@@ -3516,7 +3519,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/export/jobs/:jobId/download", requireVerifiedEmail, async (req, res) => {
+  app.post("/api/export/jobs/:jobId/retry", requireVerifiedEmail, async (req, res) => {
+    try {
+      const job = await retryBackgroundExportJob(getUserId(req), req.params.jobId);
+      if (!job) return res.status(404).json({ error: "Export not found" });
+      res.status(202).json({ job });
+    } catch (error) {
+      if (error instanceof ExportRetryConflictError) {
+        return res.status(409).json({ error: error.message });
+      }
+      res.status(500).json({ error: "Unable to retry export" });
+    }
+  });
+
+  app.get("/api/export/jobs/:jobId/download", exportRequestDiagnostics, requireVerifiedEmail, async (req, res) => {
+    let stage = "job_lookup";
     try {
       const job = await getBackgroundExportJob(getUserId(req), req.params.jobId);
       if (!job) return res.status(404).json({ error: "Export not found" });
@@ -3526,6 +3543,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (job.expiresAt && job.expiresAt.getTime() <= Date.now()) {
         return res.status(410).json({ error: "Export has expired; please create it again" });
       }
+      stage = "storage_download";
       const download = await azureStorage.downloadExportFile(job.blobName);
       res.setHeader("Content-Type", job.contentType || download.contentType || "application/octet-stream");
       res.setHeader("Content-Disposition", `attachment; filename="${job.fileName.replace(/["\\\r\n]/g, "_")}"`);
@@ -3534,13 +3552,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.setHeader("Content-Length", download.contentLength.toString());
       }
       download.stream.on("error", (streamError) => {
-        log(`Error streaming export ${job.id}: ${streamError}`, "express");
+        logExportDownloadFailure(res, "storage_stream", streamError);
         if (!res.headersSent) res.status(500).end();
         else res.destroy(streamError as Error);
       });
       download.stream.pipe(res);
     } catch (error: any) {
-      log(`Error downloading export: ${error.message}`, "express");
+      logExportDownloadFailure(res, stage, error);
       res.status(500).json({ error: "Unable to download export" });
     }
   });

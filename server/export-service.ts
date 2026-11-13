@@ -13,6 +13,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { createServerLogger } from "./logger";
 import { isReceiptWithinExportDateRange } from "./export-date-range";
 import { mapAzureRetrievalFailure } from "./export-image-resolution";
+import { fetchExportImageBuffer } from "./export-image-fetch";
 
 const logger = createServerLogger("export-service");
 
@@ -152,13 +153,17 @@ export class ExportService {
     userId: number,
     selection: ReceiptExportSelection = {},
   ): Promise<Receipt[]> {
-    const receipts = await storage.getReceiptsByUser(userId, 10000);
+    // Storage already supports an unbounded owner-scoped read. Filtering after
+    // an arbitrary cap silently omitted older matching receipts.
+    const receipts = await storage.getReceiptsByUser(userId);
     const selected = receipts.filter((receipt) => {
       if (selection.deductibleOnly && !receipt.isTaxDeductible) return false;
       if (!isReceiptWithinExportDateRange(receipt.date, selection)) return false;
       if (!this.matchesCategoryFilter(receipt, selection.category)) return false;
       if (!selection.startDate && !selection.endDateExclusive && selection.taxYear !== undefined) {
-        return receipt.date.getFullYear() === selection.taxYear;
+        return Number(new Intl.DateTimeFormat("en", {
+          timeZone: "Africa/Johannesburg", year: "numeric",
+        }).format(receipt.date)) === selection.taxYear;
       }
       return true;
     });
@@ -1086,23 +1091,13 @@ export class ExportService {
       // Add business logo if available (compressed for email attachments)
       if (businessProfile.logoUrl) {
         try {
-          // Fetch with timeout to prevent hanging
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 5000); // 5 second timeout
-          
-          const response = await fetch(businessProfile.logoUrl, { 
-            signal: controller.signal 
-          });
-          clearTimeout(timeoutId);
-          
-          if (response.ok) {
-            const arrayBuffer = await response.arrayBuffer();
-            const imageBuffer = Buffer.from(arrayBuffer);
+          const imageBuffer = await fetchExportImageBuffer(businessProfile.logoUrl);
+          if (imageBuffer) {
             // Compress logo to reduce PDF size for email attachments
             const compressedLogoData = await compressLogoForPDF(imageBuffer);
             doc.addImage(compressedLogoData, 'PNG', 15, yPos, 40, 40);
           } else {
-            logger.error(`[PDF] Logo fetch failed with status ${response.status}`);
+            logger.warn("[PDF] Logo fetch returned an unsuccessful response");
           }
         } catch (error: any) {
           // Don't let logo issues break the entire PDF
@@ -1255,23 +1250,13 @@ export class ExportService {
       // Add business logo if available (compressed for email attachments)
       if (businessProfile.logoUrl) {
         try {
-          // Fetch with timeout to prevent hanging
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 5000); // 5 second timeout
-          
-          const response = await fetch(businessProfile.logoUrl, { 
-            signal: controller.signal 
-          });
-          clearTimeout(timeoutId);
-          
-          if (response.ok) {
-            const arrayBuffer = await response.arrayBuffer();
-            const imageBuffer = Buffer.from(arrayBuffer);
+          const imageBuffer = await fetchExportImageBuffer(businessProfile.logoUrl);
+          if (imageBuffer) {
             // Compress logo to reduce PDF size for email attachments
             const compressedLogoData = await compressLogoForPDF(imageBuffer);
             doc.addImage(compressedLogoData, 'PNG', 15, yPos, 40, 40);
           } else {
-            logger.error(`[PDF] Invoice logo fetch failed with status ${response.status}`);
+            logger.warn("[PDF] Invoice logo fetch returned an unsuccessful response");
           }
         } catch (error: any) {
           // Don't let logo issues break the entire PDF

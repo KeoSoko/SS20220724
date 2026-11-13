@@ -9,7 +9,7 @@ describe("receipt export architecture", () => {
     const selectorEnd = source.indexOf("private async getSimpleSlipsLogoCompressed", selectorStart);
     const selector = source.slice(selectorStart, selectorEnd);
     expect(selectorStart).toBeGreaterThan(-1);
-    expect(selector).toContain("storage.getReceiptsByUser(userId, 10000)");
+    expect(selector).toContain("storage.getReceiptsByUser(userId)");
     expect(selector).toContain("isReceiptWithinExportDateRange(receipt.date, selection)");
     expect(selector).toContain("this.matchesCategoryFilter(receipt, selection.category)");
     expect(selector).toContain("selection.deductibleOnly");

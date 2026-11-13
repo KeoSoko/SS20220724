@@ -80,7 +80,8 @@ export default function ExportsPage() {
   const { data: customCategories = [] } = useQuery<{ id: number; name: string; displayName?: string }[]>({
     queryKey: ['/api/custom-categories'],
   });
-  const { data: backgroundExports = [] } = useQuery<BackgroundExportJob[]>({
+  const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
+  const { data: backgroundExports = [], refetch: refreshExports } = useQuery<BackgroundExportJob[]>({
     queryKey: ['/api/export/jobs'],
     queryFn: async () => {
       const token = localStorage.getItem('auth_token');
@@ -92,6 +93,22 @@ export default function ExportsPage() {
     },
     refetchInterval: 5000,
   });
+
+  const retryExport = async (job: BackgroundExportJob) => {
+    if (!window.confirm("Create a new attempt for this failed export? The original attempt will be kept.")) return;
+    setRetryingJobId(job.id);
+    try {
+      const token = localStorage.getItem('auth_token');
+      const response = await fetch(`/api/export/jobs/${encodeURIComponent(job.id)}/retry`, {
+        method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!response.ok) throw new Error('Unable to retry this export');
+      await refreshExports();
+      toast({ title: 'Export retry queued', description: 'The new attempt will appear in Recent exports.' });
+    } catch {
+      toast({ title: 'Export retry failed', description: 'No retry was confirmed. Refresh before trying again.', variant: 'destructive' });
+    } finally { setRetryingJobId(null); }
+  };
 
   const closePreview = useCallback(() => {
     setIsPreviewOpen(false);
@@ -616,6 +633,12 @@ export default function ExportsPage() {
                 {job.status === 'completed' && (
                   <Button size="sm" onClick={() => downloadBackgroundExport(job)}>
                     <Download className="mr-2 h-4 w-4" /> Download
+                  </Button>
+                )}
+                {job.status === 'failed' && (
+                  <Button size="sm" variant="outline" disabled={retryingJobId !== null}
+                    onClick={() => retryExport(job)}>
+                    {retryingJobId === job.id ? 'Queueing retry…' : 'Retry failed export'}
                   </Button>
                 )}
               </div>

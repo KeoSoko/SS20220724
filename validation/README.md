@@ -65,5 +65,11 @@ test, never existing customer objects.
   content type, content disposition and response/request correlation separately.
 - A desktop Chromium result does not verify Safari, an installed PWA or a
   physical mobile device.
+- If the remote testing interface cannot retrieve downloads, check for a local
+  Chromium runner before declaring desktop saving unavailable.
+  `browser-save-probe.mjs ISOLATED_CANDIDATE_HTTPS_ORIGIN` uses native CDP
+  completion events, real UI Download clicks and files saved on disk. It records
+  byte counts, hashes and authenticated response headers without printing auth
+  tokens. Open the saved PDFs independently to verify row counts and totals.
 - Successful fixtures and prospective diagnostics do not establish the cause
   or resolution of the sixteen historical production download errors.

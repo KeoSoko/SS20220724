@@ -16,3 +16,9 @@ checks also did not prove a browser actually saved a file.
 Correct fixtures instead of relaxing permissions. Require actual completed
 browser-download evidence for saving; keep cloud, device and historical-incident
 claims separate from local fixture results.
+
+An interface limitation is not necessarily an environment limitation: the remote
+testing interface lacked download retrieval while local Chromium could provide
+native completion events and actual saved files. Check safe local capabilities
+before declaring the desktop save gate unavailable; do not substitute HTTP body
+inspection for that evidence.

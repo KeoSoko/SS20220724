@@ -26,6 +26,7 @@ import { recordGrowthEventBestEffort } from "./growth-event-service";
 import Paystack from "paystack";
 import * as crypto from "crypto";
 import { emailService } from "./email-service";
+import { notifyBillingAdmin, overdueSummaryFingerprint, OVERDUE_REMINDER_MS } from "./billing-admin-alerts";
 import { db, databasePoolSnapshot } from "./db";
 import { and, eq, inArray, isNull, like, lte, ne, or, sql, desc } from "drizzle-orm";
 import {
@@ -6429,20 +6430,21 @@ Action Required:
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 `;
 
-        if (emailService) {
-          await emailService.sendEmail(
-            process.env.ADMIN_EMAIL || 'support@simpleslips.co.za',
-            `Simple Slips: ${overdueUsers.length} Overdue Subscription Renewal(s)`,
-            alertMessage
-          );
-        }
-
-        await this.recordBillingEvent(null, 'reconciliation_alert_sent', {
-          overdueCount: overdueUsers.length,
-          affectedUserIds: overdueUsers.map(u => u.userId),
-          alertedAt: now.toISOString(),
+        await notifyBillingAdmin({
+          scope: "overdue_summary",
+          fingerprint: overdueSummaryFingerprint(overdueUsers),
+          reminderMs: OVERDUE_REMINDER_MS,
+          subject: `Simple Slips: ${overdueUsers.length} Overdue Subscription Renewal(s)`,
+          body: alertMessage,
+          details: { overdueCount: overdueUsers.length, affectedUserIds: overdueUsers.map(u => u.userId) },
         });
       } else {
+        // Persist recovery without sending an email so a later recurrence is a
+        // meaningful change, even if the same cohort returns within 24 hours.
+        await notifyBillingAdmin({
+          scope: "overdue_summary", fingerprint: overdueSummaryFingerprint([]),
+          subject: "Simple Slips: overdue summary cleared", body: "", silent: true,
+        });
         log(`[RECONCILIATION] No overdue subscriptions found`, 'billing');
       }
 

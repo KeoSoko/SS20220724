@@ -59,6 +59,7 @@ import {
   listBackgroundExportJobs,
 } from "./background-export-service";
 import { emailService } from "./email-service";
+import { notifyRenewalFailureAdmin } from "./billing-admin-alerts";
 import { taxService } from "./tax-service";
 import { taxAIAssistant } from "./tax-ai-assistant";
 import { aiEmailAssistant } from "./ai-email-assistant";
@@ -585,34 +586,28 @@ async function handlePaystackSubscriptionNotRenew(data: any) {
 }
 
 async function handlePaystackPaymentFailed(data: any) {
+  let failureUserId = null;
   try {
     log(`Paystack payment failed: ${data.reference}`, 'billing');
     
     const resolved = await resolvePaystackUser(data, 'invoice.payment_failed');
-    if (!resolved) return;
+    if (!resolved) {
+      await notifyRenewalFailureAdmin(null, data, { outcome: "unresolved", reason: "account_identity_unresolved" });
+      return;
+    }
     const { user, usedLegacyFallback } = resolved;
+    failureUserId = user.id;
 
     const result = await billingService.recordPaystackRenewalFailure(
       user.id,
       data,
       'invoice.payment_failed',
     );
-    const failureReason = data.gateway_response || data.description || 'Your payment could not be processed';
     log(`Payment failure result for user ${user.id}: ${result.outcome} (${result.reason})${usedLegacyFallback ? ' (legacy fallback)' : ''}`, 'billing');
 
-    // Also notify admin
-    const adminEmail = process.env.ADMIN_EMAIL || 'support@simpleslips.co.za';
-    if (emailService && result.outcome !== 'duplicate') {
-      await emailService.sendEmail(
-        adminEmail,
-        `🔴 Payment Failed: ${user.username}`,
-        `Payment failed for ${user.username} (${user.email}).\nReason: ${failureReason}\n` +
-        `Result: ${result.outcome} (${result.reason})\n` +
-        `Reference: ${data.reference || data.invoice_code || 'unknown'}\n` +
-        `Amount: ${data.amount ? `R${(data.amount / 100).toFixed(2)}` : 'unknown'}`
-      );
-    }
+    await notifyRenewalFailureAdmin(user.id, data, result);
   } catch (error) {
+    await notifyRenewalFailureAdmin(failureUserId, data, { outcome: "unresolved", reason: "renewal_processing_exception" });
     log(`Error handling Paystack payment failed: ${error}`, 'billing');
     throw error;
   }

@@ -50,6 +50,10 @@ export function validateBackgroundExportRequest(input: unknown): BackgroundExpor
 export async function ensureBackgroundExportSchema(): Promise<void> {
   if (!schemaPromise) {
     schemaPromise = db.execute(sql`
+      -- PostgreSQL IF NOT EXISTS does not serialize concurrent catalog writes.
+      -- This multi-statement query is one implicit transaction; keep the
+      -- transaction lock through the existing table/index readiness setup.
+      SELECT pg_advisory_xact_lock(hashtext('export_jobs_schema'), 0);
       CREATE TABLE IF NOT EXISTS export_jobs (
         id uuid PRIMARY KEY,
         user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,

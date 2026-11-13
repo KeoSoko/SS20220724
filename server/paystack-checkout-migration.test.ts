@@ -27,11 +27,22 @@ describe("Paystack checkout migration safety", () => {
 
   it("registers identity, checkout, recurring-readiness, and access-code migrations in order", () => {
     const parsed = JSON.parse(journal);
-    expect(parsed.entries.slice(-4).map((entry: any) => entry.tag)).toEqual([
+    const required = [
       "0002_add_paystack_subscription_identities",
       "0003_add_paystack_checkout_attempts",
       "0004_add_paystack_recurring_readiness",
       "0005_add_paystack_access_code",
-    ]);
+    ];
+    const tags = parsed.entries.map((entry: any) => entry.tag);
+    expect(new Set(tags).size).toBe(tags.length);
+    const positions = required.map(tag => {
+      expect(tags.filter((value: string) => value === tag)).toHaveLength(1);
+      expect(readFileSync(new URL(`../migrations/${tag}.sql`, import.meta.url), "utf8").trim().length).toBeGreaterThan(0);
+      return tags.indexOf(tag);
+    });
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
+    parsed.entries.forEach((entry: any, index: number) => {
+      if (index) expect(entry.idx).toBeGreaterThan(parsed.entries[index - 1].idx);
+    });
   });
 });

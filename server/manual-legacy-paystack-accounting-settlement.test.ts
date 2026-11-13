@@ -1,5 +1,9 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
+import ts from "typescript";
+import { and, eq, sql } from "drizzle-orm";
+import { userSubscriptions } from "@shared/schema";
+import { PgDialect } from "drizzle-orm/pg-core";
 import {
   classifyManualLegacyPaystackAccountingSettlement,
   createManualLegacyPaystackAccountingSettlementService,
@@ -7,6 +11,17 @@ import {
   type ManualLegacyPaystackAccountingRepository,
   type ManualLegacyPaystackAccountingSnapshot,
 } from "./manual-legacy-paystack-accounting-settlement";
+
+function actualAccountingAdapter() {
+  const source = readFileSync(new URL("./billing-service.ts", import.meta.url), "utf8");
+  const ast = ts.createSourceFile("billing-service.ts", source, ts.ScriptTarget.Latest, true);
+  const service = ast.statements.find(n => ts.isClassDeclaration(n) && n.name?.text === "BillingService") as ts.ClassDeclaration;
+  expect(service).toBeDefined();
+  const adapter = service.members.find(n => ts.isMethodDeclaration(n)
+    && n.name.getText(ast) === "manualLegacyPaystackAccountingRepository");
+  expect(adapter).toBeDefined();
+  return adapter!.getText(ast);
+}
 
 const input: ManualLegacyPaystackAccountingInput = {
   billingOwnerUserId: 376,
@@ -347,10 +362,7 @@ describe("manual legacy Paystack accounting settlement", () => {
   });
 
   it("implements the adapter with lock 36 and no entitlement or Paystack mutation write", () => {
-    const source = readFileSync(new URL("./billing-service.ts", import.meta.url), "utf8");
-    const start = source.indexOf("private manualLegacyPaystackAccountingRepository");
-    const end = source.indexOf("private manualLegacyPaystackAccountingService", start);
-    const adapter = source.slice(start, end);
+    const adapter = actualAccountingAdapter();
     const financialStart = adapter.indexOf("applyFinancialAccounting:");
     const financialEnd = adapter.indexOf("recordAuditEvent:", financialStart);
     const financialWrite = adapter.slice(financialStart, financialEnd);
@@ -363,11 +375,35 @@ describe("manual legacy Paystack accounting settlement", () => {
     expect(adapter).not.toMatch(/subscription\.(disable|create|enable)|transaction\.charge/);
   });
 
+  it.each([false, true])("limits real adapter financial writes to accounting fields, date change=%s", async changeDate => {
+    const updates: any[] = [];
+    const predicates: any[] = [];
+    const database = { update: vi.fn(() => ({
+      set: (values: any) => { updates.push(values); return { where: async (predicate: any) => { predicates.push(predicate); } }; },
+    })) };
+    // Execute the AST-bounded production method, not a hand-written repository.
+    const compiled = ts.transpileModule(`class Adapter { ${actualAccountingAdapter()} }; return new Adapter();`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+    }).outputText;
+    const owner = new Function("sql", "and", "eq", "userSubscriptions", compiled)(sql, and, eq, userSubscriptions);
+    const repository = owner.manualLegacyPaystackAccountingRepository(database);
+    await repository.applyFinancialAccounting(
+      { billingOwnerUserId: 10, localSubscriptionId: 9, reference: "fixture-accounting-reference" },
+      { providerPayment: { amount: 4900, paidAt: "2026-11-12T10:00:00Z" },
+        preview: { financialChanges: { lastPaymentDate: { willChange: changeDate } } } },
+    );
+    expect(database.update).toHaveBeenCalledExactlyOnceWith(userSubscriptions);
+    expect(Object.keys(updates[0]).sort()).toEqual(changeDate
+      ? ["lastPaymentDate", "paystackReference", "totalPaid"] : ["totalPaid"]);
+    expect(new PgDialect().sqlToQuery(updates[0].totalPaid).params).toEqual([4900]);
+    expect(new PgDialect().sqlToQuery(predicates[0]).params).toEqual([9, 10]);
+    if (changeDate) expect(updates[0]).toMatchObject({
+      lastPaymentDate: new Date("2026-11-12T10:00:00Z"), paystackReference: "fixture-accounting-reference",
+    });
+  });
+
   it("uses an explicit production-compatible subscription projection for provider inspection", () => {
-    const source = readFileSync(new URL("./billing-service.ts", import.meta.url), "utf8");
-    const start = source.indexOf("private manualLegacyPaystackAccountingRepository");
-    const end = source.indexOf("private manualLegacyPaystackAccountingService", start);
-    const adapter = source.slice(start, end);
+    const adapter = actualAccountingAdapter();
     const selectedSubscription = adapter.slice(
       adapter.indexOf("database.select({", adapter.indexOf("subscriptionRows")),
       adapter.indexOf("}).from(userSubscriptions)", adapter.indexOf("subscriptionRows")),

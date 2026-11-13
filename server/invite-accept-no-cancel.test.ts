@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { workspaceInvites } from '@shared/schema';
 
 /**
  * Regression test for the workspace-invite-acceptance flow.
@@ -73,8 +74,8 @@ const txMock = {
 const dbMock: any = {
   select: () => makeSelectChain(),
   insert: () => insertBuilder(),
-  update: () => updateBuilder(),
-  delete: () => deleteBuilder(),
+  update: vi.fn(() => updateBuilder()),
+  delete: vi.fn(() => deleteBuilder()),
   transaction: async (cb: any) => cb(txMock),
   query: { users: { findFirst: async () => undefined } },
 };
@@ -144,7 +145,7 @@ describe('POST /api/workspace/accept-invite (behavioural)', () => {
     handler = await captureAcceptInviteHandler();
   }, 30000);
 
-  it('creates membership, never cancels the invitee subscription, never touches their sub', async () => {
+  it.each([false, true])('keeps private ownership and billing untouched when migrateData=%s', async (migrateData) => {
     // Invitee (user 7) belongs to their own workspace (2) and joins workspace 100.
     getUser.mockImplementation(async (id: number) =>
       id === 7 ? { id: 7, workspaceId: 2, username: 'Invitee', email: 'invitee@x.com' } : undefined,
@@ -167,7 +168,7 @@ describe('POST /api/workspace/accept-invite (behavioural)', () => {
     selectQueue = [[invite], [], [], []];
 
     const req: any = {
-      body: { token: 'tok123', migrateData: false },
+      body: { token: 'tok123', migrateData },
       isAuthenticated: () => true,
       user: { id: 7 },
     };
@@ -181,8 +182,14 @@ describe('POST /api/workspace/accept-invite (behavioural)', () => {
       expect.objectContaining({ workspaceId: 100, userId: 7, role: 'editor' }),
     ]);
 
-    // (2) Workspace assignment updated correctly (user moved to the new workspace).
-    expect(updatedSets).toContainEqual(expect.objectContaining({ workspaceId: 100 }));
+    // Membership is billing coverage, not a transfer of private ownership/data.
+    // The only permitted update is marking this invitation accepted.
+    expect(txMock.update).toHaveBeenCalledExactlyOnceWith(workspaceInvites);
+    expect(updatedSets).toEqual([{ acceptedAt: expect.any(Date) }]);
+    expect(dbMock.update).not.toHaveBeenCalled();
+    expect(txMock.delete).not.toHaveBeenCalled();
+    expect(dbMock.delete).not.toHaveBeenCalled();
+    expect((await getUser(7)).workspaceId).toBe(2);
 
     // (3) cancelSubscription must NEVER be called during invite acceptance.
     expect(cancelSubscription).not.toHaveBeenCalled();
@@ -228,9 +235,9 @@ describe('accept-invite handler (source invariant)', () => {
     expect(handlerSource).not.toMatch(/subscription_cancelled/);
     expect(handlerSource).not.toMatch(/insert\(\s*billingEvents/);
 
-    // Sanity: it really is the handler that creates workspace membership
-    // and reassigns the user's workspace.
+    // The membership/acceptance contract must not move private data or ownership.
     expect(handlerSource).toMatch(/insert\(workspaceMembers\)/);
-    expect(handlerSource).toMatch(/update\(users\)/);
+    expect(handlerSource).toMatch(/update\(workspaceInvites\)/);
+    expect(handlerSource).not.toMatch(/update\(\s*(users|workspaces|receipts)\b/);
   });
 });

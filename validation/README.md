@@ -41,13 +41,26 @@ substitute for this complete startup validation.
 ## Optional real Azure gate
 
 ```sh
-node validation/start-production-validation.mjs . real CONFIRMED_ACCOUNT_NAME
+node validation/start-production-validation.mjs . real
 ```
 
-Only use an explicitly confirmed account name, never a guessed name or an
-unrelated customer record/blob to discover configuration. The launcher requires
-the existing account key without printing or persisting it. If either is
-unavailable, leave this gate unverified.
+The launcher mirrors the application's existing configuration precedence:
+AZURE_STORAGE_CONNECTION_STRING first (including SDK-supported BlobEndpoint
+within the string), otherwise SLIPSSTOR1_STORAGE_ACCOUNT_NAME /
+AZURE_STORAGE_ACCOUNT_NAME and SLIPSSTOR1_STORAGE_ACCOUNT_KEY /
+AZURE_STORAGE_ACCOUNT_KEY. No separate service-endpoint variable is supported
+by the application. Values remain in memory/child environment and are never
+written to evidence. Console output is redacted, including partial credential
+fields and URLs. Never guess account names or inspect customer blobs to discover
+configuration. An optional explicitly confirmed CLI account name remains only
+a fallback when neither configured name exists; do not pass secret values as
+arguments.
+
+Configuration inventory and actual process presence must both be checked.
+The inventory omitted runtime-provided Azure settings in this environment;
+absence from that inventory alone was not proof of missing runtime credentials.
+Run `node --test validation/azure-validation-config.test.mjs` for the isolated
+launcher regression. This does not alter application configuration semantics.
 
 The preload refuses account/container listing, creation, deletion or lifecycle
 changes. Only exact synthetic-user export names are translated under a new
@@ -55,6 +68,11 @@ random `stability-validation/<UUID>/` namespace. An existing receipt-images
 container must already be accessible; the guard does not create it. Record
 actual upload/download results and clean up only exact objects created by the
 test, never existing customer objects.
+
+Real mode records only synthetic blob paths, status/request IDs, sizes and
+upload hashes under generated-artifacts/stability-validation-UUID-azure.jsonl.
+Use `browser-save-probe.mjs ISOLATED_CANDIDATE_HTTPS_ORIGIN real` to label the
+corroborated actual saved-file evidence; the label alone is not cloud proof.
 
 ## Evidence standards
 

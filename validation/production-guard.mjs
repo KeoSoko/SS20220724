@@ -1,6 +1,7 @@
 // Preload for the UNMODIFIED built production entry point, never deployed.
 import { createRequire } from "node:module";
-import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
+import { readFile, writeFile, mkdir, rm, appendFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import path from "node:path";
 import { ContainerClient, BlobServiceClient } from "@azure/storage-blob";
@@ -27,6 +28,28 @@ const originals = {
   exists: ContainerClient.prototype.exists,
 };
 const directory = path.resolve("generated-artifacts/production-storage");
+const evidencePath = path.resolve("generated-artifacts", `${namespace.replace("/", "-")}-azure.jsonl`);
+const realClient = (container, name, factory) => {
+  const scoped = prefix(name);
+  const client = factory.call(container, scoped);
+  for (const operation of ["upload", "download", "delete"]) {
+    if (typeof client[operation] !== "function") continue;
+    const original = client[operation].bind(client);
+    client[operation] = async (...args) => {
+      const response = await original(...args);
+      const evidence = { operation, blob: scoped, status: response._response?.status,
+        requestId: response.requestId, contentLength: response.contentLength, contentType: response.contentType };
+      if (operation === "upload") {
+        evidence.bytes = args[1];
+        evidence.sha256 = createHash("sha256").update(args[0]).digest("hex");
+      }
+      await mkdir(path.dirname(evidencePath), { recursive: true });
+      await appendFile(evidencePath, JSON.stringify(evidence) + "\n");
+      return response;
+    };
+  }
+  return client;
+};
 const localClient = name => {
   const safeName = prefix(name);
   const file = path.join(directory, safeName);
@@ -47,10 +70,10 @@ const localClient = name => {
   };
 };
 ContainerClient.prototype.getBlockBlobClient = function(name) {
-  return mode === "local" ? localClient(name) : originals.block.call(this, prefix(name));
+  return mode === "local" ? localClient(name) : realClient(this, name, originals.block);
 };
 ContainerClient.prototype.getBlobClient = function(name) {
-  return mode === "local" ? localClient(name) : originals.blob.call(this, prefix(name));
+  return mode === "local" ? localClient(name) : realClient(this, name, originals.blob);
 };
 ContainerClient.prototype.exists = mode === "local" ? async () => true : originals.exists;
 // No account/container enumeration, mutation, or lifecycle changes can escape.

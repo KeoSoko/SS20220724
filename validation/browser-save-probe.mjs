@@ -122,7 +122,8 @@ try {
   if (headers.length !== 3 || headers.some(h => h.status !== 200 || !h.disposition?.startsWith("attachment"))) {
     throw new Error("Authenticated attachment response evidence incomplete");
   }
-  const evidence = { browser: version.Browser, storage: "local filesystem SDK adapter; NOT Azure",
+  const storage = process.argv[3] === "real" ? "real Azure SDK; corroborate namespace upload/download evidence" : "local filesystem SDK adapter; NOT Azure";
+  const evidence = { browser: version.Browser, storage,
     authenticated: true, downloads: [...downloads.values()], headers };
   await writeFile(path.join(output, "evidence.json"), JSON.stringify(evidence, null, 2));
   console.log(JSON.stringify(evidence, null, 2));

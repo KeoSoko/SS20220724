@@ -22,3 +22,18 @@ testing interface lacked download retrieval while local Chromium could provide
 native completion events and actual saved files. Check safe local capabilities
 before declaring the desktop save gate unavailable; do not substitute HTTP body
 inspection for that evidence.
+
+Configuration-inventory omissions do not establish runtime absence. Inspect
+names/presence in the actual process as well, keeping values in memory and
+following the application's exact precedence.
+
+**Why:** The configuration inventory omitted runtime-provided Azure settings.
+A validation launcher separately required an account-name argument and discarded
+the already-working connection-string configuration, creating a false blocker.
+The original application accepted that configuration without a runtime fix.
+
+**How to apply:** Distinguish inventory, launcher propagation and deployed-runtime
+evidence. Do not guess identities, change secrets or add application aliases
+solely to compensate for a validation harness. Use scoped synthetic objects and
+correlate real cloud operations with completed saved-file hashes; redact values,
+URLs and credentials from logs and reports.

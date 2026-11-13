@@ -1,13 +1,13 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { Transform } from "node:stream";
+import { azureValidationEnvironment, azureLogRedactor } from "./azure-validation-config.mjs";
 const [rootArgument = ".", mode = "local", accountName] = process.argv.slice(2);
 const root = path.resolve(rootArgument);
 const baseline = root.endsWith("/deployed-validation");
 if (!baseline && !root.endsWith("/release-candidate")) throw new Error("Unexpected candidate root");
-if (!["local", "real"].includes(mode) || (mode === "real" && !/^[a-z0-9]{3,24}$/.test(accountName || ""))) {
-  throw new Error("Real Azure mode requires a confirmed account name");
-}
+if (!["local", "real"].includes(mode)) throw new Error("Explicit storage mode required");
 if (baseline && mode !== "local") throw new Error("Baseline runs cannot use real Azure");
 const env = {
   PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: "production",
@@ -19,12 +19,25 @@ const env = {
   OPENAI_API_KEY: "fixture-not-a-live-key",
   AZURE_FORM_RECOGNIZER_ENDPOINT: "https://fixture.invalid",
   AZURE_FORM_RECOGNIZER_KEY: "fixture-not-a-live-key",
-  SLIPSSTOR1_STORAGE_ACCOUNT_NAME: mode === "real" ? accountName : "stabilityfixture",
-  SLIPSSTOR1_STORAGE_ACCOUNT_KEY: mode === "real" ? process.env.SLIPSSTOR1_STORAGE_ACCOUNT_KEY : "Zml4dHVyZS1vbmx5",
+  ...azureValidationEnvironment(mode, process.env, accountName),
 };
-if (mode === "real" && !env.SLIPSSTOR1_STORAGE_ACCOUNT_KEY) throw new Error("Azure key unavailable");
+const redact = azureLogRedactor(process.env);
+const sanitizedOutput = () => {
+  let buffer = "";
+  return new Transform({
+    transform(chunk, encoding, callback) {
+      buffer += chunk.toString();
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+      callback(null, lines.map(line => redact(line)).join("\n") + (lines.length ? "\n" : ""));
+    },
+    flush(callback) { callback(null, redact(buffer)); },
+  });
+};
 const child = spawn(process.execPath, [
   "--import", path.resolve("validation/production-guard.mjs"), path.join(root, "dist/index.js"),
-], { cwd: root, env, stdio: "inherit" });
+], { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
+child.stdout.pipe(sanitizedOutput()).pipe(process.stdout, { end: false });
+child.stderr.pipe(sanitizedOutput()).pipe(process.stderr, { end: false });
 for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => child.kill(signal));
-child.on("exit", code => process.exit(code ?? 1));
+child.on("close", code => process.exit(code ?? 1));

@@ -19,3 +19,4 @@
 - [Lifecycle email safety](lifecycle-email-safety.md) — lifecycle campaigns are baseline-gated, default-off, suppression-aware, and quarantine uncertain sends rather than risking duplicates.
 - [Receipt image access](receipt-image-access-boundaries.md) — link generation is not browser recovery; neutral load failures, sanitized diagnostics and explicit archive-restoration approval.
 - [Concurrent PostgreSQL readiness](postgres-concurrent-readiness.md) — IF NOT EXISTS does not serialize concurrent catalog writes; exercise cold worker startup against real PostgreSQL.
+- [Release validation evidence](release-validation-evidence.md) — compare full bootstrap on baseline/candidate; incomplete fixtures and HTTP success are not production or browser-save proof.

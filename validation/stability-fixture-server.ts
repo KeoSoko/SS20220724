@@ -47,6 +47,13 @@ for (let i = 0; i < names.length; i++) {
     VALUES($1,$2,$3,$4,$1,true,'premium') ON CONFLICT (id) DO UPDATE SET password=$3,is_email_verified=true`, [
     id, `stability-${names[i]}`, password, `${names[i]}@validation.invalid`,
   ]);
+  // DatabaseStorage.createUser also creates the private workspace owner row.
+  // Omitting it makes requireWorkspaceRole correctly reject /api/receipts.
+  await pool.query(`INSERT INTO workspace_members(workspace_id,user_id,role,invited_by_user_id)
+    SELECT $1,$1,'owner',$1 WHERE NOT EXISTS(
+      SELECT 1 FROM workspace_members WHERE workspace_id=$1 AND user_id=$1)`, [id]);
+  const owner = await pool.query(`SELECT role FROM workspace_members WHERE workspace_id=$1 AND user_id=$1`, [id]);
+  if (owner.rows.length !== 1 || owner.rows[0].role !== "owner") throw new Error("Synthetic private-owner contract drift");
 }
 await pool.query(`INSERT INTO workspace_members(workspace_id,user_id,role,invited_by_user_id)
   SELECT 800010,800011,'editor',800010 WHERE NOT EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=800010 AND user_id=800011)`);
@@ -81,8 +88,20 @@ for (const [id, file, expires] of [[expiredId, "expired.csv", "2000-01-01"], [fa
 for (let tries = 0; tries < 100 && !(await storage.getUser(800010)); tries++) {
   await new Promise(resolve => setTimeout(resolve, 20));
 }
+if (process.argv.includes("--seed-only")) {
+  await pool.end();
+  process.exit(0);
+}
 const app = express();
 app.use(express.json());
+// The earlier minimal fixture omitted the production entry point's public and
+// attached-asset mounts, causing HTML fallbacks for the worker and login logo.
+app.get("/sw.js", (_req, res) => {
+  res.type("application/javascript").set("Cache-Control", "no-cache, no-store, must-revalidate")
+    .sendFile(path.resolve("public/sw.js"));
+});
+app.use("/attached_assets", express.static(path.resolve("attached_assets")));
+app.use(express.static(path.resolve("public")));
 app.use("/api", (req, res, next) => {
   if (req.method === "GET" || ["/login", "/logout", "/token"].includes(req.path)
     || /^\/export\/jobs(?:\/[^/]+\/retry)?$/.test(req.path)) return next();

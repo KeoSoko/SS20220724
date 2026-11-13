@@ -1,0 +1,69 @@
+# Isolated stability release validation
+
+These helpers are not imported by the deployed application. The release branch
+must remain separate from the primary checkout until explicitly approved.
+
+## Required safety boundaries
+
+- Use only the loopback PostgreSQL cluster on port 55439 and the explicitly named
+  disposable databases. The guards reject other database targets.
+- Run the PostgreSQL integration suite **before** seeding browser fixtures. It
+  resets export jobs only in its guarded disposable database.
+- Seed fixtures with `stability-fixture-server.ts --seed-only`. It reproduces
+  normal account creation's private-owner membership, in addition to editor/
+  viewer coverage of the synthetic team. Never repair customer membership to
+  make these tests pass.
+- Build the candidate and baseline, then run their actual `dist/index.js`
+  entry points via `start-production-validation.mjs`. The preload retains real
+  startup, auth, routes, static serving and worker initialization.
+- Never inherit the normal application environment wholesale. The launcher
+  allows only disposable database settings, synthetic auth/AI settings and,
+  optionally, the single Azure credential needed for the isolated storage check.
+  Email, payments and unrelated database credentials are excluded.
+
+## Full production-like startup
+
+From the candidate directory:
+
+```sh
+node validation/start-production-validation.mjs . local
+node validation/start-production-validation.mjs ../deployed-validation local
+```
+
+The candidate uses local port 8083; baseline uses 8084 and a separate cloned
+disposable database so their workers cannot claim each other's jobs.
+
+The `local` mode uses the actual application Azure adapter with SDK operations
+backed by a filesystem fixture. It is **not evidence of real Azure access**.
+The minimal route harness remains useful for controlled faults but is not a
+substitute for this complete startup validation.
+
+## Optional real Azure gate
+
+```sh
+node validation/start-production-validation.mjs . real CONFIRMED_ACCOUNT_NAME
+```
+
+Only use an explicitly confirmed account name, never a guessed name or an
+unrelated customer record/blob to discover configuration. The launcher requires
+the existing account key without printing or persisting it. If either is
+unavailable, leave this gate unverified.
+
+The preload refuses account/container listing, creation, deletion or lifecycle
+changes. Only exact synthetic-user export names are translated under a new
+random `stability-validation/<UUID>/` namespace. An existing receipt-images
+container must already be accessible; the guard does not create it. Record
+actual upload/download results and clean up only exact objects created by the
+test, never existing customer objects.
+
+## Evidence standards
+
+- A 200 response, generated buffer or success toast does not demonstrate browser
+  saving. Require the browser download event, completed save and actual saved
+  file contents, sizes and hashes. Report retrieval/environment limitations.
+- Inspect CSV receipt counts/totals and open both PDFs. Record role authorization,
+  content type, content disposition and response/request correlation separately.
+- A desktop Chromium result does not verify Safari, an installed PWA or a
+  physical mobile device.
+- Successful fixtures and prospective diagnostics do not establish the cause
+  or resolution of the sixteen historical production download errors.

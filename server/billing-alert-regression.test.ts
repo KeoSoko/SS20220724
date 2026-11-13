@@ -1,9 +1,16 @@
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-const routes = readFileSync(new URL("./routes.ts", import.meta.url), "utf8");
-const billing = readFileSync(new URL("./billing-service.ts", import.meta.url), "utf8");
+// An explicit read-only source target permits the same behavioral reproduction
+// against the deployed baseline without copying or altering its handlers.
+const sourceBase = process.env.STABILITY_BASELINE_ROOT
+  ? pathToFileURL(resolve(process.env.STABILITY_BASELINE_ROOT) + "/")
+  : new URL("./", import.meta.url);
+const routes = readFileSync(new URL("./routes.ts", sourceBase), "utf8");
+const billing = readFileSync(new URL("./billing-service.ts", sourceBase), "utf8");
 
 describe("production billing alert reproductions", () => {
   it.each(["ignored", "duplicate"])("does not label a %s renewal Payment Failed", async outcome => {

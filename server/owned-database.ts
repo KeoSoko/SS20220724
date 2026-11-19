@@ -1,6 +1,7 @@
 import pg from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import type { DrizzleConfig } from "drizzle-orm";
+import { diagnosticSpan, withDiagnosticOperation } from "./incident-diagnostics";
 
 /**
  * Own the checkout outside Drizzle 0.39's transaction entry. That release path
@@ -14,11 +15,12 @@ export function createOwnedDatabase<T extends Record<string, unknown>>(
   config: DrizzleConfig<T>,
 ) {
   const database = drizzle(pool, config);
-  database.transaction = async (callback, transactionConfig) => {
+  database.transaction = (callback, transactionConfig) => withDiagnosticOperation("db.transaction", async () => {
     const client = await pool.connect();
     let committed = false;
     try {
-      const result = await drizzle(client, config).transaction(callback, transactionConfig);
+      const result = await diagnosticSpan("db.transaction",
+        () => drizzle(client, config).transaction(callback, transactionConfig));
       committed = true;
       return result;
     } finally {
@@ -27,6 +29,6 @@ export function createOwnedDatabase<T extends Record<string, unknown>>(
       // original error or return an unknown transaction state to another user.
       client.release(!committed);
     }
-  };
+  });
   return database;
 }

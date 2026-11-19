@@ -4,6 +4,7 @@ import { classifyAzureBlobInspectionError, classifyAzureBlobProperties, type Azu
 import { resolveLegacyReceiptBlobName, supportedImageContentType } from "./export-image-resolution";
 import { isValidExportBlobPath } from "./export-blob-path";
 import type { ReceiptImageLinkResult } from "@shared/receipt-image-access";
+import { diagnosticEvent, diagnosticSpan, observeDiagnosticStream } from "./incident-diagnostics";
 
 // Container name for receipts
 const CONTAINER_NAME = "receipt-images";
@@ -210,6 +211,7 @@ export class AzureBlobStorage {
 
   /** Upload a server-generated export to a private, short-lived blob path. */
   async uploadExportFile(buffer: Buffer, blobName: string, contentType: string): Promise<void> {
+    return diagnosticSpan("azure.export_upload", async () => {
     await this.initialize();
     if (!isValidExportBlobPath(blobName)) {
       throw new Error("Invalid export blob path");
@@ -226,7 +228,7 @@ export class AzureBlobStorage {
       },
       tier: 'Hot',
     });
-    log(`Uploaded background export "${blobName}" (${buffer.length} bytes)`, "azure");
+    });
   }
 
   /** Open a private export as a server-side stream, avoiding browser CORS. */
@@ -235,6 +237,7 @@ export class AzureBlobStorage {
     contentLength?: number;
     contentType?: string;
   }> {
+    return diagnosticSpan("azure.export_download", async () => {
     await this.initialize();
     if (!isValidExportBlobPath(blobName)) {
       throw new Error("Invalid export blob path");
@@ -243,11 +246,13 @@ export class AzureBlobStorage {
     if (!response.readableStreamBody) {
       throw new Error("Export file stream is unavailable");
     }
+    observeDiagnosticStream(response.readableStreamBody);
     return {
       stream: response.readableStreamBody,
       contentLength: response.contentLength,
       contentType: response.contentType,
     };
+    });
   }
 
   /**
@@ -347,6 +352,14 @@ export class AzureBlobStorage {
   }
 
   async retrieveReceiptImage(blobName: string, timeoutMs: number): Promise<AzureExportImageResult> {
+    return diagnosticSpan("azure.image", async () => {
+      const result = await this.retrieveReceiptImageWithDeadline(blobName, timeoutMs);
+      diagnosticEvent("azure.image", { outcome: result.status });
+      return result;
+    });
+  }
+
+  private async retrieveReceiptImageWithDeadline(blobName: string, timeoutMs: number): Promise<AzureExportImageResult> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {

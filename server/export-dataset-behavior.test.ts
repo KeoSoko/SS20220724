@@ -31,6 +31,27 @@ describe("generated receipt reports", () => {
     state.receipts = []; vi.clearAllMocks(); service = new ExportService();
     vi.spyOn(service as any, "getSimpleSlipsLogoCompressed").mockResolvedValue(null);
   });
+  it("correlates actual PDF success and failure without logging source error payloads or changing responses", async () => {
+    const records: any[] = [];
+    const output = vi.spyOn(console, "log").mockImplementation((value: string) => {
+      try {
+        const record = JSON.parse(value);
+        if (record.diagnostic === "incident.v1") records.push(record);
+      } catch { /* unrelated existing logger output */ }
+    });
+    try {
+      state.receipts = [receipt(1)];
+      expect((await service.exportReceiptsToPDF(1)).pdf.subarray(0, 4).toString()).toBe("%PDF");
+      vi.mocked(storage.getReceiptsByUser).mockRejectedValueOnce(new Error("PRIVATE_ERROR_PAYLOAD?sig=PRIVATE_URL"));
+      await expect(service.exportReceiptsToPDF(1)).rejects.toThrow("Export failed");
+      expect(records).toHaveLength(2);
+      expect(records[0].events.some((e: any) => e.op === "export.pdf" && e.phase === "ok")).toBe(true);
+      expect(records[0].firstFailure).toBeUndefined();
+      expect(records[1].firstFailure.op).toBe("export.pdf");
+      expect(records[1].firstFailure.phase).toBe("error");
+      expect(JSON.stringify(records)).not.toContain("PRIVATE_");
+    } finally { output.mockRestore(); }
+  });
   it("exports every matching receipt beyond 10,000 without crossing owner scope", async () => {
     state.receipts = Array.from({ length: 10005 }, (_, i) => receipt(i));
     state.receipts.push(receipt(99999, undefined, 2));

@@ -2,6 +2,8 @@ import * as schema from '../shared/schema';
 import { log } from './vite';
 import pg from 'pg';
 import { createOwnedDatabase } from './owned-database';
+import { installDatabaseDiagnostics } from './database-diagnostics';
+import { failureEvidence } from './incident-diagnostics';
 
 // Get database connection string
 const connectionString = process.env.DATABASE_URL;
@@ -18,6 +20,7 @@ export const pool = new pg.Pool({
   connectionTimeoutMillis: 10000, // Increased from 5000 to allow more time for connection
   keepAlive: true, // Add keepAlive to prevent connection drops
 });
+installDatabaseDiagnostics(pool);
 
 export function databasePoolSnapshot() {
   return {
@@ -30,7 +33,7 @@ export function databasePoolSnapshot() {
 
 // Set up error handling for the pool
 pool.on('error', (err) => {
-  log(`Unexpected database pool error: ${err}; pool=${JSON.stringify(databasePoolSnapshot())}`, 'db');
+  log(`Unexpected database pool error: ${JSON.stringify(failureEvidence(err))}; pool=${JSON.stringify(databasePoolSnapshot())}`, 'db');
   // In a production environment, you might want to attempt to reconnect
 });
 
@@ -63,7 +66,7 @@ export async function initializeDatabase() {
       return true;
     } catch (error) {
       retries++;
-      log(`Database initialization error (attempt ${retries}/${maxRetries}): ${error}`, 'db');
+      log(`Database initialization error (attempt ${retries}/${maxRetries}): ${JSON.stringify(failureEvidence(error))}`, 'db');
       
       if (retries >= maxRetries) {
         log('Maximum retry attempts reached. Database initialization failed.', 'db');

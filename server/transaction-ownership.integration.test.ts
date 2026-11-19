@@ -2,17 +2,23 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import pg from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
+import { pgTable, text } from "drizzle-orm/pg-core";
+import { installDatabaseDiagnostics } from "./database-diagnostics";
+import { appendFileSync, writeFileSync } from "node:fs";
 
 // Deliberately not DATABASE_URL: importing the application is also forbidden here.
 const enabled = process.env.INCIDENT_DISPOSABLE_PG === "yes";
 const useOwned = process.env.INCIDENT_PINNED_BASELINE !== "yes";
+const evidenceFile = new URL(`../../incident-${useOwned ? "owned" : "pinned"}-transactions.jsonl`, import.meta.url);
 const url = "postgresql://runner@127.0.0.1:55439/incident_disposable";
 const suite = enabled ? describe : describe.skip;
+const schema = { syntheticOwnedRecords: pgTable("synthetic_owned_records", { scenario: text("scenario") }) };
 type Fault = "none" | "callback" | "server_begin" | "network_begin" | "rollback";
 
 suite("real disposable PostgreSQL transaction ownership", () => {
   const observer = new pg.Pool({ connectionString: url, max: 2 });
   beforeAll(async () => {
+    writeFileSync(evidenceFile, "");
     await observer.query("create table if not exists synthetic_owned_records(scenario text)");
   });
   afterAll(async () => {
@@ -31,6 +37,7 @@ suite("real disposable PostgreSQL transaction ownership", () => {
       const connect = pool.connect.bind(pool);
       let checkouts = 0, releases = 0, removals = 0, callbackEntered = false;
       let backend = 0, first = true;
+      const commands: string[] = [];
       const borrowed = new Set<pg.PoolClient>();
       pool.on("remove", () => removals++);
       const acquire = async () => {
@@ -52,6 +59,8 @@ suite("real disposable PostgreSQL transaction ownership", () => {
           // rejects the statement or actually terminates the acquired backend.
           client.query = (async (...args: any[]) => {
             const text = typeof args[0] === "string" ? args[0] : args[0].text;
+            const verb = text.trimStart().split(/\s+/, 1)[0].toLowerCase();
+            commands.push(["begin", "insert", "select", "commit", "rollback"].includes(verb) ? verb : "other");
             if (/^begin\b/i.test(text) && fault === "server_begin") {
               return query("begin synthetic_invalid");
             }
@@ -71,21 +80,23 @@ suite("real disposable PostgreSQL transaction ownership", () => {
         if (!callback) return pending;
         void pending.then(client => callback(null, client, client.release), error => callback(error));
       }) as typeof pool.connect;
+      installDatabaseDiagnostics(pool);
       let operationError: any;
       let subsequentUsable = false;
       const callbackError = new Error("synthetic callback");
       try {
         const db = useOwned
-          ? (await import("./owned-database")).createOwnedDatabase(pool, {})
-          : drizzle(pool);
+          ? (await import("./owned-database")).createOwnedDatabase(pool, { schema })
+          : drizzle(pool, { schema });
         try {
           await db.transaction(async tx => {
             callbackEntered = true;
             await tx.execute(sql`insert into synthetic_owned_records values (${fault})`);
+            expect((await tx.query.syntheticOwnedRecords.findMany()).some(row => row.scenario === fault)).toBe(true);
             if (fault === "callback" || fault === "rollback") throw callbackError;
           });
         } catch (error) { operationError = error; }
-        const backendState = (await observer.query(
+        let backendState = (await observer.query(
           "select state, xact_start is not null as transaction_open from pg_stat_activity where pid=$1", [backend],
         )).rows[0] ?? { state: "absent", transaction_open: false };
         const committed = Number((await observer.query(
@@ -96,15 +107,25 @@ suite("real disposable PostgreSQL transaction ownership", () => {
           for (let i = 0; i < 20 && removals === 0; i++) {
             await new Promise(resolve => setTimeout(resolve, 5));
           }
+          for (let i = 0; i < 20 && backendState.state !== "absent"; i++) {
+            backendState = (await observer.query(
+              "select state, xact_start is not null as transaction_open from pg_stat_activity where pid=$1", [backend],
+            )).rows[0] ?? { state: "absent", transaction_open: false };
+            if (backendState.state !== "absent") await new Promise(resolve => setTimeout(resolve, 5));
+          }
         }
         const beforeProbe = { checkouts, releases, removals, total: pool.totalCount, idle: pool.idleCount };
+        const transactionCommands = commands.slice();
         try { await pool.query("select 1"); subsequentUsable = true; } catch { /* recorded below */ }
-        console.log("SYNTHETIC_TRANSACTION_EVIDENCE", JSON.stringify({
+        const evidence = {
           implementation: useOwned ? "owned" : "pinned",
           fault, ...beforeProbe, backendState, callbackEntered, subsequentUsable,
-          errorCode: operationError?.code ?? null, committed,
-        }));
+          errorCode: operationError?.code ?? null, committed, commands: transactionCommands,
+        };
+        appendFileSync(evidenceFile, JSON.stringify(evidence) + "\n");
+        console.log("SYNTHETIC_TRANSACTION_EVIDENCE", JSON.stringify(evidence));
         expect(beforeProbe.checkouts).toBe(1);
+        expect(transactionCommands.filter(command => command === "begin")).toHaveLength(1);
         expect(callbackEntered).toBe(!["server_begin", "network_begin"].includes(fault));
         expect(beforeProbe.releases).toBe(1);
         expect(subsequentUsable).toBe(true);
@@ -113,9 +134,11 @@ suite("real disposable PostgreSQL transaction ownership", () => {
         else expect(operationError).toBeDefined();
         if (fault === "server_begin") expect(operationError.code).toBe("42601");
         if (fault === "callback") expect(operationError).toBe(callbackError);
+        if (fault === "rollback") expect(operationError).not.toBe(callbackError);
         if (useOwned) {
           expect(beforeProbe.removals).toBe(fault === "none" ? 0 : 1);
           expect(backendState.transaction_open).toBe(false);
+          if (fault !== "none") expect(backendState.state).toBe("absent");
         }
       } finally {
         // Cleanup the deliberately reproduced baseline leak, never customer work.
@@ -128,7 +151,8 @@ suite("real disposable PostgreSQL transaction ownership", () => {
   it("preserves serializable isolation and nested savepoint rollback without a second checkout", async () => {
     const { createOwnedDatabase } = await import("./owned-database");
     const pool = new pg.Pool({ connectionString: url, max: 1, connectionTimeoutMillis: 200 });
-    const db = createOwnedDatabase(pool, {});
+    installDatabaseDiagnostics(pool);
+    const db = useOwned ? createOwnedDatabase(pool, { schema }) : drizzle(pool, { schema });
     const nestedError = new Error("synthetic nested rollback");
     try {
       const value = await db.transaction(async tx => {

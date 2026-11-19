@@ -1,4 +1,5 @@
 import passport from "passport";
+import { diagnosticStage } from "./incident-diagnostics";
 import { Strategy as LocalStrategy } from "passport-local";
 import { Express, Request, Response, NextFunction } from "express";
 import session from "express-session";
@@ -403,12 +404,14 @@ export function setupAuth(app: Express) {
 
   // Set up middleware
   app.set("trust proxy", 1);
+  app.use(diagnosticStage("authentication"));
   app.use(session(sessionSettings));
   app.use(passport.initialize());
   app.use(passport.session());
   
   // Add JWT authentication middleware
   app.use(jwtAuthMiddleware);
+  app.use(diagnosticStage("handler"));
   
   
 

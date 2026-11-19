@@ -1,4 +1,5 @@
 import { storage } from "./storage";
+import { diagnosticEvent, withBackgroundDiagnostics } from "./incident-diagnostics";
 import { resolveBillingOwner } from "./billing-owner";
 import { isDefinitivePaystackNonPaymentStatus } from "./paystack-checkout-status";
 import { isCatchupReference } from "./paystack-catchup";
@@ -6465,9 +6466,9 @@ Action Required:
       }
       this.reconciliationMonitorInFlight = true;
       try {
-        await this.runSubscriptionReconciliation();
+        await withBackgroundDiagnostics("worker.reconciliation", () => this.runSubscriptionReconciliation());
       } catch (error) {
-        log(`[RECONCILIATION] Error in monitoring cycle: ${error}; pool=${JSON.stringify(databasePoolSnapshot())}`, 'billing');
+        diagnosticEvent("worker.reconciliation", { phase: "error", error, pool: databasePoolSnapshot() });
       } finally {
         this.reconciliationMonitorInFlight = false;
       }

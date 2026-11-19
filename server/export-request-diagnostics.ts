@@ -1,53 +1,15 @@
-import { createHash, randomUUID } from "node:crypto";
-import type { Request, Response, NextFunction } from "express";
-import { createServerLogger } from "./logger";
+import type { Response } from "express";
+import { diagnosticEvent, failureEvidence, incidentRequestDiagnostics } from "./incident-diagnostics";
 
-const logger = createServerLogger("export-download");
-const pseudonym = (value: unknown) => value == null ? null :
-  createHash("sha256").update(String(value)).digest("hex").slice(0, 12);
+// Retain the candidate's public entry points. In the complete app ingress has
+// already established this same context; extracted-route fixtures reuse it too.
+export const exportRequestDiagnostics = incidentRequestDiagnostics;
+export const exportFailureEvidence = (error: unknown) => failureEvidence(error, true);
 
-export function exportRequestDiagnostics(req: Request, res: Response, next: NextFunction) {
-  const started = Date.now();
-  const requestId = randomUUID();
-  // Express restores req.params after the route returns; capture it now.
-  const job = pseudonym(req.params?.jobId);
-  res.locals.exportRequestId = requestId;
-  res.setHeader("X-Request-ID", requestId);
-  logger.info("Export request started", {
-    requestId, route: "/api/export/jobs/:jobId/download", job,
-  });
-  let finished = false;
-  const record = (closed: boolean) => {
-    if (finished) return;
-    finished = true;
-    logger.info("Export request ended", {
-      requestId, route: "/api/export/jobs/:jobId/download",
-      job,
-      account: pseudonym((req.user as any)?.id),
-      workspace: pseudonym((req.user as any)?.workspaceId),
-      status: res.statusCode, interrupted: closed && !res.writableFinished,
-      durationMs: Date.now() - started,
-    });
-  };
-  res.once("finish", () => record(false));
-  res.once("close", () => record(true));
-  next();
-}
-
-export function exportFailureEvidence(error: any) {
-  return {
-    // Never log arbitrary messages, URLs, SAS query strings or response bodies.
-    errorType: /^[A-Za-z]+Error$/.test(error?.name ?? "") ? error.name : "Error",
-    code: /^[A-Z][A-Za-z_]{0,48}$/.test(error?.code ?? "") ? error.code : "unclassified",
-    azureStatus: Number.isInteger(error?.statusCode) ? error.statusCode : null,
-    azureRequestId: /^[a-f0-9-]{16,64}$/i.test(error?.requestId ?? "") ? error.requestId : null,
-    frames: typeof error?.stack === "string" ? error.stack.split("\n").slice(1, 5)
-      .map((line: string) => line.match(/^\s*at ([A-Za-z0-9_.$<>]+)/)?.[1]).filter(Boolean) : [],
-  };
-}
-
-export function logExportDownloadFailure(res: Response, stage: string, error: unknown) {
-  logger.error("Export download failed", {
-    requestId: res.locals.exportRequestId, stage, ...exportFailureEvidence(error),
-  });
+export function logExportDownloadFailure(_res: Response, stage: string, error: unknown) {
+  const operation = stage === "storage_stream" ? "azure.export_stream"
+    : stage === "storage_download" ? "azure.export_download"
+    : stage === "export_csv" ? "export.csv" : stage === "export_pdf" ? "export.pdf"
+    : stage === "export_tax" ? "export.tax" : "export.job_lookup";
+  diagnosticEvent(operation, { phase: "error", error });
 }

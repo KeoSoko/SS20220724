@@ -14,6 +14,7 @@ import { createServerLogger } from "./logger";
 import { isReceiptWithinExportDateRange } from "./export-date-range";
 import { mapAzureRetrievalFailure } from "./export-image-resolution";
 import { fetchExportImageBuffer } from "./export-image-fetch";
+import { diagnosticEvent, diagnosticSpan } from "./incident-diagnostics";
 
 const logger = createServerLogger("export-service");
 
@@ -267,6 +268,7 @@ export class ExportService {
     category?: string;
     includeTaxInfo?: boolean;
   } = {}): Promise<string> {
+    return diagnosticSpan("export.csv", async () => {
     try {
       const filteredReceipts = await this.selectReceiptExportDataset(userId, options);
 
@@ -318,9 +320,10 @@ export class ExportService {
 
       return csvRows.join('\n');
     } catch (error) {
-      logger.error('Failed to export receipts to CSV:', error);
+      diagnosticEvent("export.csv", { phase: "error", error });
       throw new Error('Export failed');
     }
+    });
   }
 
   /**
@@ -335,6 +338,7 @@ export class ExportService {
     groupBy?: 'category' | 'date';
     imageRetrievalMode?: "preview" | "background";
   } = {}): Promise<ReceiptPdfExportResult> {
+    return diagnosticSpan("export.pdf", async () => {
     const exportStartedAt = Date.now();
     try {
       const [filteredReceipts, user] = await Promise.all([
@@ -539,16 +543,9 @@ export class ExportService {
           }));
         }
         const azurePrefetchCompletedAt = Date.now();
-        if (imageBudgetExceeded) {
-          logger.warn(JSON.stringify({
-            stage: "EXPORT_IMAGE_PHASE_BUDGET_EXCEEDED",
-            userId,
-            receiptsNeedingAzureFetch: receiptsNeedingAzureFetch.length,
-            imagesFetched: imageCache.size,
-            budgetMs: IMAGE_PHASE_BUDGET_MS,
-            timestamp: new Date().toISOString()
-          }));
-        }
+        diagnosticEvent("export.image_prefetch", {
+          durationMs: azurePrefetchCompletedAt - azurePrefetchStartedAt,
+        });
 
         const receiptRenderStartedAt = Date.now();
         for (const receipt of filteredReceipts) {
@@ -571,11 +568,6 @@ export class ExportService {
             }
 
             if (isEmailHtml) {
-              logger.info(JSON.stringify({
-                stage: "EXPORT_HTML_RECEIPT_IN_BULK",
-                receiptId: receipt.id,
-                timestamp: new Date().toISOString()
-              }));
 
               metaY += 2;
               doc.setFillColor(240, 248, 255);
@@ -616,7 +608,7 @@ export class ExportService {
                     imageOutcome = "included";
                   }
                 } catch (fileError) {
-                  logger.error(`Failed to read local file: ${filePath}`, fileError);
+                    diagnosticEvent("export.render", { phase: "error", error: fileError });
                 }
               } else {
                 const fetched = imageCache.get(receipt.id);
@@ -635,7 +627,7 @@ export class ExportService {
                 } catch (imgError) {
                   imagesUnavailable += 1;
                   imageOutcomes.decode_failed += 1;
-                  logger.error('Failed to add image to PDF:', imgError);
+                  diagnosticEvent("export.render", { phase: "error", error: imgError });
                   doc.setFontSize(10);
                   doc.text('Receipt image could not be loaded', 20, yPos);
                   yPos += 15;
@@ -688,26 +680,12 @@ export class ExportService {
             }
 
           } catch (imageError) {
-            logger.error(`Failed to render receipt ${receipt.id}:`, imageError);
+            diagnosticEvent("export.render", { phase: "error", error: imageError });
           }
         }
         const receiptRenderCompletedAt = Date.now();
 
-        logger.info(JSON.stringify({
-          stage: "EXPORT_RECEIPT_IMAGE_PHASE_TIMING",
-          userId,
-          receiptCount: filteredReceipts.length,
-          emailReceiptCount: emailReceiptIds.length,
-          emailHtmlReceiptCount: emailHtmlReceiptIds.size,
-          azureFetchCandidateCount: receiptsNeedingAzureFetch.length,
-          timingMs: {
-            emailLookup: emailLookupCompletedAt - emailLookupStartedAt,
-            azurePrefetch: azurePrefetchCompletedAt - azurePrefetchStartedAt,
-            receiptRender: receiptRenderCompletedAt - receiptRenderStartedAt,
-            imagePhaseTotal: receiptRenderCompletedAt - imagePhaseStartedAt
-          },
-          timestamp: new Date().toISOString()
-        }));
+        diagnosticEvent("export.render", { durationMs: receiptRenderCompletedAt - receiptRenderStartedAt });
       }
 
       // Add branded footer to all pages
@@ -728,38 +706,17 @@ export class ExportService {
         completion: imagesUnavailable > 0 || imageBudgetExceeded ? "partial" : "complete",
       };
 
-      logger.info(JSON.stringify({
-        stage: "EXPORT_RECEIPTS_COMPLETED",
-        outcome: "success",
-        userId,
-        ...summary,
-        startDate: options.startDate?.toISOString() || null,
-        endDateExclusive: options.endDateExclusive?.toISOString() || null,
-        category: options.category || null,
-        includeImages: options.includeImages || false,
-        timingMs: {
-          dataLoad: dataLoadCompletedAt - exportStartedAt,
-          total: Date.now() - exportStartedAt
-        },
-        timestamp: new Date().toISOString()
-      }));
+      diagnosticEvent("export.data_load", { durationMs: dataLoadCompletedAt - exportStartedAt });
 
       return {
         pdf: Buffer.from(doc.output('arraybuffer')),
         summary,
       };
     } catch (error) {
-      logger.error(JSON.stringify({
-        stage: "EXPORT_RECEIPTS_COMPLETED",
-        outcome: "failed",
-        userId,
-        includeImages: options.includeImages || false,
-        durationMs: Date.now() - exportStartedAt,
-        error: error instanceof Error ? error.message : String(error),
-        timestamp: new Date().toISOString(),
-      }));
+      diagnosticEvent("export.pdf", { phase: "error", error });
       throw new Error('Export failed');
     }
+    });
   }
 
   /**
@@ -944,6 +901,7 @@ export class ExportService {
       receiptCount: number;
     };
   }> {
+    return diagnosticSpan("export.tax", async () => {
     try {
       const taxReceipts = await this.selectReceiptExportDataset(userId, {
         ...options,
@@ -1032,9 +990,10 @@ export class ExportService {
         }
       };
     } catch (error) {
-      logger.error('Failed to generate tax report:', error);
+      diagnosticEvent("export.tax", { phase: "error", error });
       throw new Error('Tax report generation failed');
     }
+    });
   }
 
   /**

@@ -8,6 +8,7 @@ import { exportService } from "./export-service";
 import { normalizeReceiptExportDateRange } from "./export-date-range";
 import { createServerLogger } from "./logger";
 import { recordGrowthEventBestEffort } from "./growth-event-service";
+import { diagnosticEvent, withBackgroundDiagnostics } from "./incident-diagnostics";
 
 const logger = createServerLogger("background-export");
 const LEASE_MINUTES = 20;
@@ -267,7 +268,7 @@ async function processClaimedJob(job: any): Promise<boolean> {
   };
   const heartbeat = setInterval(() => {
     void renewLease().catch(error => {
-      logger.error(`Unable to renew lease for export ${job.id}: ${error instanceof Error ? error.message : String(error)}`);
+      diagnosticEvent("worker.export", { phase: "error", error });
     });
   }, LEASE_HEARTBEAT_MS);
   heartbeat.unref?.();
@@ -296,7 +297,7 @@ async function processClaimedJob(job: any): Promise<boolean> {
     return true;
   } catch (error) {
     if (ownershipLost || error instanceof ExportLeaseLostError) {
-      logger.warn(`Stale export worker stopped for job ${job.id}; the active attempt was left unchanged`);
+      logger.warn("Stale export worker stopped; the active attempt was left unchanged");
       return false;
     }
     const message = error instanceof Error ? error.message : String(error);
@@ -308,14 +309,14 @@ async function processClaimedJob(job: any): Promise<boolean> {
        WHERE id = ${job.id} AND status = 'processing' AND attempt_count = ${job.attempt_count}
          AND lease_expires_at > now()
     `);
-    logger.error(`Export job ${job.id} failed${finalFailure ? " permanently" : "; queued for retry"}: ${message}`);
+    diagnosticEvent("worker.export", { phase: "error", error });
     return false;
   } finally {
     clearInterval(heartbeat);
   }
 }
 
-export async function processBackgroundExportQueue(): Promise<void> {
+async function processExportQueue(): Promise<void> {
   if (workerRunning) return;
   workerRunning = true;
   try {
@@ -329,10 +330,14 @@ export async function processBackgroundExportQueue(): Promise<void> {
       if (!completed) break;
     }
   } catch (error) {
-    logger.error(`Background export worker failed: ${error instanceof Error ? error.message : String(error)}`);
+    diagnosticEvent("worker.export", { phase: "error", error });
   } finally {
     workerRunning = false;
   }
+}
+
+export async function processBackgroundExportQueue(): Promise<void> {
+  return withBackgroundDiagnostics("worker.export", processExportQueue);
 }
 
 export function startBackgroundExportWorker(): void {

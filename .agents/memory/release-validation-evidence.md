@@ -37,3 +37,16 @@ evidence. Do not guess identities, change secrets or add application aliases
 solely to compensate for a validation harness. Use scoped synthetic objects and
 correlate real cloud operations with completed saved-file hashes; redact values,
 URLs and credentials from logs and reports.
+
+Keep controlled transaction-fault reproduction separate from production incident
+attribution, and verify the database observer is the application writer before
+interpreting connection limits or locks.
+
+**Why:** A reproduced library release gap does not establish a live BEGIN failure.
+Post-error idle counts and read-replica activity cannot establish writer saturation.
+The owner requires historical download and live-leak causes to remain unproven
+without correlated production evidence.
+
+**How to apply:** Do not raise pool limits or claim incident resolution from those
+observations. Preserve the reviewed stability candidate and prepare additional
+repairs separately; production observation and publication need their own approval.

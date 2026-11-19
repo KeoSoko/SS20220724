@@ -55,9 +55,9 @@ describe("image-heavy PDF reliability contract", () => {
     expect(exportService).toContain("decode_failed");
   });
 
-  it("logs both successful and failed PDF export outcomes", () => {
-    expect(exportService).toContain('outcome: "success"');
-    expect(exportService).toContain('outcome: "failed"');
-    expect(exportService).toContain('stage: "EXPORT_RECEIPTS_COMPLETED"');
+  it("routes successful and failed PDF outcomes through the bounded correlated span", () => {
+    expect(exportService).toContain('return diagnosticSpan("export.pdf", async () => {');
+    expect(exportService).toContain('diagnosticEvent("export.pdf", { phase: "error", error })');
+    expect(exportService).not.toContain('stage: "EXPORT_RECEIPTS_COMPLETED"');
   });
 });

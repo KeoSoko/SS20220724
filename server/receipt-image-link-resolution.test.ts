@@ -75,10 +75,13 @@ describe("bounded private receipt image link resolution", () => {
 
   it("keeps the production CommonJS compatibility banner and excludes refresh bodies from request logs", () => {
     const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-    expect(pkg.scripts.build).toContain("createRequire as __cjsRequire");
-    expect(pkg.scripts.build).toContain("const require=__cjsRequire(import.meta.url)");
+    expect(pkg.scripts.build).toContain("node scripts/build-server.mjs");
+    const builder = readFileSync(new URL("../scripts/build-server.mjs", import.meta.url), "utf8");
+    expect(builder).toContain("createRequire as __cjsRequire");
+    expect(builder).toContain("const require=__cjsRequire(import.meta.url)");
     const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-    expect(index).toContain('!path.endsWith("/refresh-image-url")');
+    expect(index).toContain("app.use(incidentRequestDiagnostics)");
+    expect(index).not.toContain("capturedJsonResponse");
     const worker = readFileSync(new URL("../public/sw.js", import.meta.url), "utf8");
     expect(worker).toContain('/^\\/api\\/receipts\\/[^/]+\\/refresh-image-url$/');
   });

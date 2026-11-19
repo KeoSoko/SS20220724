@@ -3584,7 +3584,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.setHeader('Content-Disposition', 'attachment; filename="receipts.csv"');
       res.send(csv);
     } catch (error: any) {
-      log(`Error exporting CSV: ${error.message}`, 'express');
+      logExportDownloadFailure(res, "export_csv", error);
       res.status(500).json({ error: "Export failed" });
     }
   });
@@ -3622,7 +3622,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.setHeader('X-Export-Image-Outcomes', JSON.stringify(result.summary.imageOutcomes));
       res.send(result.pdf);
     } catch (error: any) {
-      log(`Error exporting PDF: ${error.message}`, 'express');
+      logExportDownloadFailure(res, "export_pdf", error);
       res.status(500).json({ error: "Export failed" });
     }
   });
@@ -3657,7 +3657,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.send(report.pdf);
       }
     } catch (error: any) {
-      log(`Error generating tax report: ${error.message}`, 'express');
+      logExportDownloadFailure(res, "export_tax", error);
       res.status(500).json({ error: "Tax report generation failed" });
     }
   });

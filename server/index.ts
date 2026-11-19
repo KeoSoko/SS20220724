@@ -13,8 +13,10 @@ import { initializeDatabase } from "./db";
 import { startBackgroundExportWorker } from "./background-export-service";
 import { startAccountBlobCleanupWorker } from "./account-blob-cleanup-worker";
 import { startLifecycleEmailWorker } from "./lifecycle-email-scheduler";
+import { incidentRequestDiagnostics, diagnosticEvent, diagnosticStage } from "./incident-diagnostics";
 
 const app = express();
+app.use(incidentRequestDiagnostics);
 
 type StartupState = 'starting' | 'ready' | 'failed';
 let startupState: StartupState = 'starting';
@@ -234,40 +236,12 @@ app.get('/manifest.json', (req, res) => {
 
 app.use('/favicon.ico', express.static('public/favicon.ico'));
 
-app.use((req, res, next) => {
-  const start = Date.now();
-  const path = req.path;
-  let capturedJsonResponse: Record<string, any> | undefined = undefined;
-
-  const originalResJson = res.json;
-  res.json = function (bodyJson, ...args) {
-    capturedJsonResponse = bodyJson;
-    return originalResJson.apply(res, [bodyJson, ...args]);
-  };
-
-  res.on("finish", () => {
-    const duration = Date.now() - start;
-    if (path.startsWith("/api")) {
-      let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
-      // Receipt refresh bodies contain private signed access links.
-      if (capturedJsonResponse && !path.endsWith("/refresh-image-url")) {
-        logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
-      }
-
-      if (logLine.length > 80) {
-        logLine = logLine.slice(0, 79) + "…";
-      }
-
-      log(logLine);
-    }
-  });
-
-  next();
-});
+// The bounded ingress summary replaces the competing truncated/body logger.
 
 // Replit probes `/` while the container is still starting. Keep that liveness
 // probe responsive while preventing real traffic from reaching services that
 // have not finished their required initialization yet.
+app.use(diagnosticStage("readiness"));
 app.use((req, res, next) => {
   if (startupState === 'ready') {
     return next();
@@ -364,14 +338,7 @@ app.use((req, res, next) => {
     const message = err.message || "Internal Server Error";
 
     // Log server errors for monitoring
-    console.error(`[SERVER ERROR] ${new Date().toISOString()}`, {
-      status,
-      message,
-      stack: err.stack,
-      url: _req.url,
-      method: _req.method,
-      userAgent: _req.get('User-Agent')
-    });
+    diagnosticEvent("request.error", { phase: "error", error: err });
 
     res.status(status).json({ message });
     throw err;

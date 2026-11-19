@@ -50,3 +50,11 @@ without correlated production evidence.
 **How to apply:** Do not raise pool limits or claim incident resolution from those
 observations. Preserve the reviewed stability candidate and prepare additional
 repairs separately; production observation and publication need their own approval.
+
+Build-provenance probes must be explicitly non-writing Git operations.
+
+**Why:** Even a status read can refresh the index. The workspace's Git protection
+rejected that optional write from a minimal-environment build child process.
+
+**How to apply:** Disable optional Git locks for provenance reads; never bypass
+repository protection merely to obtain build metadata.

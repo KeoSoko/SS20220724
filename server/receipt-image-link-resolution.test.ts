@@ -79,6 +79,7 @@ describe("bounded private receipt image link resolution", () => {
     const builder = readFileSync(new URL("../scripts/build-server.mjs", import.meta.url), "utf8");
     expect(builder).toContain("createRequire as __cjsRequire");
     expect(builder).toContain("const require=__cjsRequire(import.meta.url)");
+    expect(builder).toContain('GIT_OPTIONAL_LOCKS: "0"');
     const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     expect(index).toContain("app.use(incidentRequestDiagnostics)");
     expect(index).not.toContain("capturedJsonResponse");

@@ -1,7 +1,7 @@
 import * as schema from '../shared/schema';
 import { log } from './vite';
 import pg from 'pg';
-import { drizzle } from 'drizzle-orm/node-postgres';
+import { createOwnedDatabase } from './owned-database';
 
 // Get database connection string
 const connectionString = process.env.DATABASE_URL;
@@ -35,7 +35,7 @@ pool.on('error', (err) => {
 });
 
 // Create drizzle ORM instance using the pg-pool driver with our schema
-export const db = drizzle(pool, { schema });
+export const db = createOwnedDatabase(pool, { schema });
 
 // Database initialization function
 export async function initializeDatabase() {

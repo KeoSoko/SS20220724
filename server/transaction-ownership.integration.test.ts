@@ -134,7 +134,10 @@ suite("real disposable PostgreSQL transaction ownership", () => {
         else expect(operationError).toBeDefined();
         if (fault === "server_begin") expect(operationError.code).toBe("42601");
         if (fault === "callback") expect(operationError).toBe(callbackError);
-        if (fault === "rollback") expect(operationError).not.toBe(callbackError);
+        if (fault === "rollback") {
+          if (useOwned) expect(operationError).toBe(callbackError);
+          else expect(operationError).not.toBe(callbackError);
+        }
         if (useOwned) {
           expect(beforeProbe.removals).toBe(fault === "none" ? 0 : 1);
           expect(backendState.transaction_open).toBe(false);

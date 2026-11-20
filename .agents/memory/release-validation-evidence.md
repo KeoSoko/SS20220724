@@ -58,3 +58,16 @@ rejected that optional write from a minimal-environment build child process.
 
 **How to apply:** Disable optional Git locks for provenance reads; never bypass
 repository protection merely to obtain build metadata.
+
+Keep the first transaction failure when rollback cleanup also fails, including
+nested savepoints; do not turn an uncertain commit into an automatic retry.
+
+**Why:** Real disposable PostgreSQL demonstrated that the pinned driver's failed
+rollback can replace either a callback exception or an actual deferred-constraint
+commit rejection. The release requirement is to preserve primary error identity
+while disposing the unsafe connection, not merely forward that driver behavior.
+
+**How to apply:** Use supported connection/transaction boundaries, preserve
+schema and isolation semantics, restore any per-checkout wrapper before release,
+and test both the primary failure and failed cleanup. Successful commits should
+continue to reuse healthy connections.

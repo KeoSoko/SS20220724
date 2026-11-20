@@ -38,6 +38,9 @@ allowlisted. Run its own launcher from that worktree; it uses port 3001 and the
 same guarded disposable fixture target, never the normal workspace database.
 Do not run it concurrently with another candidate against that fixture database.
 The actual unmodified production bundle remains the runtime under test.
+Use the workflow's actual external port mapping for browser checks. The native
+save probe accepts the existing candidate mapping on 3001 and the isolated
+follow-up mapping on 4200; neither is the public production domain.
 
 The `local` mode uses the actual application Azure adapter with SDK operations
 backed by a filesystem fixture. It is **not evidence of real Azure access**.

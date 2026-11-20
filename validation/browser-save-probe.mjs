@@ -7,7 +7,9 @@ import path from "node:path";
 import WebSocket from "ws";
 
 const origin = process.argv[2];
-if (!/^https:\/\/[a-z0-9.-]+\.replit\.dev:3001$/.test(origin || "")) throw new Error("Isolated candidate origin required");
+// The original candidate mapping exposes 3001. A separately configured
+// follow-up workflow can map its local 3001 listener to external 4200.
+if (!/^https:\/\/[a-z0-9.-]+\.replit\.dev:(?:3001|4200)$/.test(origin || "")) throw new Error("Isolated candidate origin required");
 const output = path.resolve(`generated-artifacts/browser-saves/${randomUUID()}`);
 await mkdir(output, { recursive: true });
 const chromeLog = await open(path.join(output, "chromium.log"), "w");

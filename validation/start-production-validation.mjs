@@ -6,12 +6,13 @@ import { azureValidationEnvironment, azureLogRedactor } from "./azure-validation
 const [rootArgument = ".", mode = "local", accountName] = process.argv.slice(2);
 const root = path.resolve(rootArgument);
 const baseline = root.endsWith("/deployed-validation");
-if (!baseline && !root.endsWith("/release-candidate")) throw new Error("Unexpected candidate root");
+const followup = root.endsWith("/incident-followup");
+if (!baseline && !followup && !root.endsWith("/release-candidate")) throw new Error("Unexpected candidate root");
 if (!["local", "real"].includes(mode)) throw new Error("Explicit storage mode required");
 if (baseline && mode !== "local") throw new Error("Baseline runs cannot use real Azure");
 const env = {
   PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: "production",
-  PORT: baseline ? "8084" : "8083",
+  PORT: baseline ? "8084" : followup ? "3001" : "8083",
   DATABASE_URL: `postgresql://stability_test@127.0.0.1:55439/${baseline ? "stability_baseline_disposable" : "stability_disposable"}`,
   STABILITY_DISPOSABLE_TEST_DB: "yes", STABILITY_AZURE_MODE: mode,
   STABILITY_STORAGE_NAMESPACE: `stability-validation/${randomUUID()}`,

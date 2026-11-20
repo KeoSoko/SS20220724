@@ -33,6 +33,12 @@ node validation/start-production-validation.mjs ../deployed-validation local
 The candidate uses local port 8083; baseline uses 8084 and a separate cloned
 disposable database so their workers cannot claim each other's jobs.
 
+The separately reviewed `incident-followup` worktree is also explicitly
+allowlisted. Run its own launcher from that worktree; it uses port 3001 and the
+same guarded disposable fixture target, never the normal workspace database.
+Do not run it concurrently with another candidate against that fixture database.
+The actual unmodified production bundle remains the runtime under test.
+
 The `local` mode uses the actual application Azure adapter with SDK operations
 backed by a filesystem fixture. It is **not evidence of real Azure access**.
 The minimal route harness remains useful for controlled faults but is not a

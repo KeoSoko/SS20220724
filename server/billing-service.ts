@@ -4294,6 +4294,38 @@ export class BillingService {
    * Process Paystack subscription payment
    * ATOMIC: All database writes wrapped in a single transaction with rollback on failure
    */
+  private async notifyCommittedPaystackPayment(
+    userId: number,
+    plan: SubscriptionPlan,
+    transactionData: any,
+    transactionReference: string,
+  ): Promise<void> {
+    try {
+      const customer = await storage.getUser(userId);
+      const paidAt = parsePaystackDate(
+        transactionData?.paid_at ?? transactionData?.paidAt ?? transactionData?.created_at,
+      );
+      if (!customer?.email || !paidAt) {
+        log("Payment success notification skipped: recipient or verified payment date unavailable", "billing");
+        return;
+      }
+      const sent = await emailService.sendPaymentSuccessnotification({
+        email: customer.email,
+        customerName: customer.username || "there",
+        planName: plan.displayName || plan.name,
+        amountMinor: Number(transactionData.amount),
+        currency: String(transactionData.currency ?? ""),
+        reference: transactionReference,
+        paidAt,
+      });
+      if (!sent) log("Payment success notification delivery was not confirmed", "billing");
+    } catch {
+      // All notification/recipient failures are post-commit and best effort.
+      // Never feed an email failure into subscription_failed or activation alerts.
+      log("Payment success notification failed after committed settlement", "billing");
+    }
+  }
+
   async processPaystackSubscription(
     userId: number,
     transactionReference: string,
@@ -4900,6 +4932,13 @@ export class BillingService {
         throw new Error(
           `Verified Paystack payment requires financial review: ${result.reason}`,
         );
+      }
+      // The owner lock + reference ledger choose one applying transaction, even
+      // across callback/webhook processes. Never send inside the transaction or
+      // for duplicate/review results. A crash before this best-effort send can
+      // lose an email; replaying a settled payment must not resend it.
+      if (result.outcome === "applied") {
+        await this.notifyCommittedPaystackPayment(userId, plan, transactionData, transactionReference);
       }
       try {
         if (effectiveSubscriptionCode) {

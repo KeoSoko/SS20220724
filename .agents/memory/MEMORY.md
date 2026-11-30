@@ -17,6 +17,7 @@
 - [Background job lease fencing](background-job-lease-fencing.md) — heartbeats and terminal writes must be attempt-fenced; attempt-specific outputs prevent stale workers overwriting active work.
 - [Growth attribution policy](growth-attribution-policy.md) — first-party capture has strict privacy/session rules; dashboard cohorts and denominators must preserve the instrumentation baseline.
 - [Lifecycle email safety](lifecycle-email-safety.md) — lifecycle campaigns are baseline-gated, default-off, suppression-aware, and quarantine uncertain sends rather than risking duplicates.
+- [Payment success mail boundary](payment-success-mail-boundary.md) — notify only newly applied committed settlements; callback/webhook overlaps and uncertain sends must never resend by default.
 - [Receipt image access](receipt-image-access-boundaries.md) — link generation is not browser recovery; neutral load failures, sanitized diagnostics and explicit archive-restoration approval.
 - [Concurrent PostgreSQL readiness](postgres-concurrent-readiness.md) — IF NOT EXISTS does not serialize concurrent catalog writes; exercise cold worker startup against real PostgreSQL.
 - [Release validation evidence](release-validation-evidence.md) — separate fixture, cloud/browser and writer telemetry proof; synthetic faults do not establish production causes.

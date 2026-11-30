@@ -3,9 +3,20 @@ import type { Receipt, ReceiptShare, EmailReceipt, Quotation, Invoice, Client, B
 import { aiEmailAssistant } from './ai-email-assistant.js';
 import { createServerLogger } from "./logger";
 import { buildPublicAppUrl, resolvePublicAppOrigin } from "./public-app-origin.js";
-import { CAMPAIGN_REGISTRY, buildCopy, safeUsername, unsubscribeUrl, type LifecycleCampaign } from "./lifecycle-emails.js";
+import { CAMPAIGN_REGISTRY, buildCopy, escapeHtml, safeUsername, unsubscribeUrl, type LifecycleCampaign } from "./lifecycle-emails.js";
 
 const logger = createServerLogger("email-service");
+
+export interface PaymentSuccessNotification {
+  email: string;
+  customerName: string;
+  planName: string;
+  /** Verified provider amount in the currency's minor units, never a plan price. */
+  amountMinor: number;
+  currency: string;
+  reference: string;
+  paidAt: Date;
+}
 if (!process.env.SENDGRID_API_KEY) {
   logger.warn("SENDGRID_API_KEY not found - email features will be disabled");
 }
@@ -342,6 +353,65 @@ Security Notice: This link expires in 1 hour. If you didn't request this reset, 
       return true;
     } catch (error) {
       logger.error('Failed to send password reset email:', error);
+      return false;
+    }
+  }
+
+  /**
+   * Best-effort receipt for a newly committed verified subscription payment.
+   * No automatic resend: an ambiguous provider error may already have sent mail.
+   */
+  async sendPaymentSuccessnotification(input: PaymentSuccessNotification): Promise<boolean> {
+    if (!process.env.SENDGRID_API_KEY) {
+      logger.error("Cannot send payment success notification - SENDGRID_API_KEY not configured");
+      return false;
+    }
+    try {
+      const currency = input.currency.trim().toUpperCase();
+      if (!input.email || !input.reference.trim() || !input.planName
+        || !Number.isSafeInteger(input.amountMinor) || input.amountMinor < 0
+        || !/^[A-Z]{3}$/.test(currency) || !Number.isFinite(input.paidAt.getTime())) {
+        throw new Error("Invalid payment notification details");
+      }
+      const formatter = new Intl.NumberFormat("en-ZA", {
+        style: "currency", currency, currencyDisplay: "code",
+      });
+      const decimals = formatter.resolvedOptions().maximumFractionDigits ?? 2;
+      const amount = formatter.format(input.amountMinor / (10 ** decimals));
+      const date = new Intl.DateTimeFormat("en-ZA", {
+        timeZone: "Africa/Johannesburg", year: "numeric", month: "long", day: "2-digit",
+        hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+      }).format(input.paidAt) + " SAST";
+      const manageUrl = buildPublicAppUrl("/subscription");
+      const name = input.customerName.trim() || "there";
+      const details = [
+        ["Plan", input.planName], ["Amount received", amount],
+        ["Payment reference", input.reference], ["Payment date", date],
+      ];
+      await mailService.send({
+        to: input.email,
+        from: { email: this.fromEmail, name: "Simple Slips Billing" },
+        replyTo: { email: "admin@simpleslips.co.za", name: "Simple Slips Support Team" },
+        subject: "Payment received — Simple Slips",
+        html: `<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:20px">
+          <h1 style="color:#0073AA">Simple Slips</h1><p>Simple Slips Billing</p>
+          <h2>Payment received</h2><p>Hi ${escapeHtml(name)},</p>
+          <p>Thank you. We have received your verified subscription payment.</p>
+          <div style="background:#f8f9fa;padding:20px;border-radius:6px">
+          ${details.map(([label, value]) => `<p><strong>${label}:</strong> ${escapeHtml(value)}</p>`).join("")}
+          </div><p><a href="${escapeHtml(manageUrl)}" style="color:#0073AA">Manage your subscription</a></p>
+          <hr><p>Need help? Contact Simple Slips Billing support at
+          <a href="mailto:admin@simpleslips.co.za">admin@simpleslips.co.za</a>.</p></div>`,
+        text: `Simple Slips Billing\n\nPayment received\n\nHi ${name},\n\n`
+          + "Thank you. We have received your verified subscription payment.\n\n"
+          + details.map(([label, value]) => `${label}: ${value}`).join("\n")
+          + `\n\nManage your subscription: ${manageUrl}\n\n`
+          + "Need help? Contact Simple Slips Billing support at admin@simpleslips.co.za.",
+      });
+      return true;
+    } catch {
+      // Provider errors may include addresses, credentials or full request bodies.
+      logger.error("Payment success notification was not confirmed by the email provider");
       return false;
     }
   }

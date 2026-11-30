@@ -21,3 +21,4 @@
 - [Receipt image access](receipt-image-access-boundaries.md) — link generation is not browser recovery; neutral load failures, sanitized diagnostics and explicit archive-restoration approval.
 - [Concurrent PostgreSQL readiness](postgres-concurrent-readiness.md) — IF NOT EXISTS does not serialize concurrent catalog writes; exercise cold worker startup against real PostgreSQL.
 - [Release validation evidence](release-validation-evidence.md) — separate fixture, cloud/browser and writer telemetry proof; synthetic faults do not establish production causes.
+- [Explicit paid-invoice recovery](explicit-paid-invoice-recovery.md) — a reviewed current invoice is not evidence of intervening renewals or permission to relax automated settlement.

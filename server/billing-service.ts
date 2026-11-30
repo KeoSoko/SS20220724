@@ -6252,45 +6252,54 @@ export class BillingService {
 PAYMENT NEEDS IDENTITY RECONCILIATION
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-A payment was received for an existing Paystack subscription, but the local
-subscription identity was not reconciled.
+A Paystack payment notification has not yet been matched to a payment record
+in Simple Slips. Paystack reported a subscription code, but this check does
+not establish the customer's local subscription status. The local payment
+record or subscription link needs review.
 
-Details:
-• User ID: ${userId || 'Not identified'}
-• Customer Email: ${customerEmail}
-• Paystack Reference: ${reference}
-• Provider Subscription: ${providerSubscriptionCode}
-• Payment Amount: R${(amount / 100).toFixed(2)}
-• Time Since Payment: ${minutesSincePayment} minutes
+Payment details:
+• App user link: ${userId ?? 'Not yet linked to this payment'}
+• Customer email: ${customerEmail}
+• Paystack reference: ${reference}
+• Provider subscription code: ${providerSubscriptionCode}
+• Amount: ${amount > 0 ? `R${(amount / 100).toFixed(2)}` : 'Not confirmed'}
+• Time since payment notification: ${minutesSincePayment} minutes
 
-Safe next step:
-Verify the signed charge.success or invoice.update event can be replayed after
-the local customer and plan relationship are checked. Do not create a checkout,
-charge a card, or create another Paystack subscription for this payment.
+Recommended next step:
+Check the exact Paystack subscription code against the customer's existing
+subscription, customer identity, plan and payment history. Review the local
+subscription link and use the established identity-reconciliation process
+only after confirming what this payment represents and whether it should be
+applied. Do not create a checkout, request another payment, charge a card or
+create another Paystack subscription based on this alert alone.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 `
         : `
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-PAYMENT NEEDS ATTENTION
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Simple Slips: Payment record needs review
 
-A payment was received but no subscription was created.
+A Paystack payment notification has not yet been matched to a payment record
+in Simple Slips.
 
-Details:
-• User ID: ${userId || 'Not identified'}
-• Customer Email: ${customerEmail}
-• Paystack Reference: ${reference}
-• Payment Amount: R${(amount / 100).toFixed(2)}
-• Time Since Payment: ${minutesSincePayment} minutes
+This does not mean the customer has no subscription. Their subscription status
+has not been established by this check.
 
-To Fix:
-POST /api/admin/payments/reconcile
-Body: { "reference": "${reference}" }
+Payment details:
+• App user link: ${userId ?? 'Not yet linked to this payment'}
+• Customer email: ${customerEmail}
+• Paystack reference: ${reference}
+• Amount: ${amount > 0 ? `R${(amount / 100).toFixed(2)}` : 'Not confirmed'}
+• Time since payment notification: ${minutesSincePayment} minutes
 
-This will safely verify the payment with Paystack and create the subscription if valid.
+Recommended next step:
+Review this transaction in Paystack and check the customer's existing
+subscription and payment history before taking action. Confirm whether it is
+a subscription payment, a card-verification charge, or another type of
+transaction.
 
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Do not request another payment or create a new subscription based on this
+alert alone. Use the existing admin reconciliation process only after
+confirming that this payment should be applied.
 `;
 
       log(`[ORPHAN_ALERT] ${alertMessage}`, 'billing');
@@ -6299,7 +6308,7 @@ This will safely verify the payment with Paystack and create the subscription if
       if (emailService) {
         await emailService.sendEmail(
           process.env.ADMIN_EMAIL || 'support@simpleslips.co.za',
-          'Simple Slips: Payment Needs Attention',
+          'Simple Slips: Payment record needs review',
           alertMessage
         );
       }

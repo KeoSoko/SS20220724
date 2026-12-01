@@ -1493,6 +1493,12 @@ export function setupAuth(app: Express) {
     
     const user = getUser(req)!;
     console.log(`[AUTH] Generating new token for user: ${user.username} (${user.id})`);
+
+    // Older emergency and normal tokens for this account are indistinguishable.
+    // Do not turn either into a fresh credential that outlives the old token.
+    if (req.headers.authorization && !req.jwtSessionId && user.username.toLowerCase() === 'keosoko') {
+      return res.status(403).json({ error: "Legacy token cannot be refreshed", message: "Please sign in again to refresh your session." });
+    }
     
     try {
       // Reuse a tracked session so refreshes do not count as additional devices.

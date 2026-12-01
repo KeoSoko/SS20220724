@@ -135,6 +135,19 @@ describe("retiring emergency sign-in", () => {
     expect((await fetch(origin + "/api/user", { headers: { cookie: affected.cookie } })).status).toBe(401);
   });
 
+  it("does not exchange an untracked legacy token for a fresh credential", async () => {
+    const cookie = await login("another-user");
+    const legacy = jwt.sign({ sub: 1, username: "KeoSoko", remember: true }, process.env.JWT_SECRET!, { expiresIn: "30d" });
+    const headers = { cookie: cookie.cookie, authorization: `Bearer ${legacy}` };
+    expect((await fetch(origin + "/api/user", { headers })).status).toBe(200);
+    const count = activeTokens.size;
+    const response = await fetch(origin + "/api/token", { method: "POST", headers });
+    expect(response.status).toBe(403);
+    expect(await response.json()).not.toHaveProperty("token");
+    expect(activeTokens.size).toBe(count);
+    expect((await fetch(origin + "/api/user", { headers })).status).toBe(200);
+  });
+
   it("persists a refresh credential before returning it and keeps the current session usable", async () => {
     const current = await login("another-user");
     const currentJti = (jwt.decode(current.token) as jwt.JwtPayload).jti;

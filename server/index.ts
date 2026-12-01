@@ -49,7 +49,6 @@ const authEndpoints = new Set([
   '/api/verify-email',
   '/api/resend-verification',
   '/api/token',
-  '/api/emergency-login',
   '/api/invalidate-tokens',
 ]);
 

@@ -18,7 +18,7 @@
 
 The category routing in `server/index.ts` is explicit to avoid accidental matcher misses:
 
-- Auth rate limit category: `/api/login`, `/api/register`, `/api/logout`, `/api/reset-password`, `/api/verify-email`, `/api/resend-verification`, `/api/token`, `/api/emergency-login`, `/api/invalidate-tokens`.
+- Auth rate limit category: `/api/login`, `/api/register`, `/api/logout`, `/api/reset-password`, `/api/verify-email`, `/api/resend-verification`, `/api/token`, `/api/invalidate-tokens`.
 - Upload rate limit category: `/api/profile/picture`, `/api/receipts`, `/api/receipts/scan`, `/api/business-profile/logo`, `/api/webhooks/inbound-email`.
 - Search rate limit category: paths prefixed with `/api/search`, `/api/smart-search`, `/api/receipts/search`, `/api/receipts/smart-search`, `/api/tax/ask`, `/api/tax-assistant`.
 - Large body parser category: `/api/profile/picture`, `/api/receipts`, `/api/receipts/scan`, `/api/business-profile/logo`.

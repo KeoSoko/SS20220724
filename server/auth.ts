@@ -407,6 +407,16 @@ export function setupAuth(app: Express) {
   app.use(passport.initialize());
   app.use(passport.session());
   
+  // Emergency sign-in did not attach a persisted credential to its cookie.
+  // Invalidate those legacy sessions for the affected account only.
+  app.use((req, _res, next) => {
+    if (req.user?.username.toLowerCase() !== "keosoko" || (req.session as any).authTokenId) {
+      return next();
+    }
+
+    req.logout(next);
+  });
+
   // Add JWT authentication middleware
   app.use(jwtAuthMiddleware);
   
@@ -1464,177 +1474,6 @@ export function setupAuth(app: Express) {
         error: "Server error", 
         message: "Failed to send verification email" 
       });
-    }
-  });
-  
-  // Enhanced emergency direct login endpoint for KeoSoko only
-  app.post("/api/emergency-login", async (req: Request, res: Response, next: NextFunction) => {
-    console.log('[AUTH] ======== EMERGENCY LOGIN ATTEMPT ========');
-    console.log('[AUTH] Headers:', JSON.stringify({
-      special: req.headers['x-keosoko-special'] || 'Not set',
-      emergencyLogin: req.headers['x-emergency-login'] || 'Not set',
-      contentType: req.headers['content-type'] || 'Not set',
-      requestTime: req.headers['x-request-time'] || 'Not set',
-    }));
-    
-    try {
-      const { username, password, bypassKey } = req.body;
-      console.log(`[AUTH] Emergency login request for username: ${username || 'Not set'}`);
-      
-      // Security check to prevent abuse - this is a dedicated endpoint
-      if (bypassKey !== "keosoko-special-login-bypass") {
-        console.log('[AUTH] Emergency login rejected: invalid bypass key');
-        return res.status(403).json({ error: "Invalid bypass key" });
-      }
-      
-      // This endpoint is STRICTLY for KeoSoko only
-      if (username !== "KeoSoko") {
-        console.log(`[AUTH] Emergency login rejected: username ${username} is not KeoSoko`);
-        return res.status(403).json({ error: "This endpoint is only for KeoSoko account" });
-      }
-      
-      // Find the KeoSoko user directly by exact username match
-      console.log('[AUTH] Looking up KeoSoko user in the database');
-      
-      // Use the storage interface to find KeoSoko with exact case match
-      console.log('[AUTH] Looking up KeoSoko user with exact case match');
-      let keoSokoUser = await storage.getUserByUsername("KeoSoko");
-      
-      if (!keoSokoUser) {
-        console.log('[AUTH] KeoSoko account not found with exact case match!');
-        
-        // For diagnostics only, try to find other usernames that might be similar
-        console.log('[AUTH] Checking if any similarly named accounts exist');
-        
-        // Diagnostics to check all users
-        try {
-          // Use the storage interface to get all usernames
-          const allKnownUsers = Array.from(
-            await Promise.all([
-              storage.getUserByUsername("KeoSoko"),
-              storage.getUserByUsername("keosoko"),
-              storage.getUserByUsername("kEoSoKo"),
-              storage.getUserByUsername("KEOSOKO"),
-              storage.getUserByUsername("testuser")
-            ])
-          ).filter(Boolean);
-          
-          console.log(`[AUTH] Found ${allKnownUsers.length} test accounts`);
-          
-          // Log the info for each test account
-          if (allKnownUsers.length > 0) {
-            allKnownUsers.forEach(user => {
-              console.log(`[AUTH] Test account: "${user?.username}" (ID: ${user?.id})`);
-            });
-          } else {
-            console.log('[AUTH] No test accounts found');
-          }
-        } catch (dbError) {
-          console.log('[AUTH] Error checking for similar usernames:', dbError);
-        }
-        
-        return res.status(404).json({ 
-          error: "KeoSoko account not found", 
-          message: "Could not find user 'KeoSoko' with exact case match" 
-        });
-      }
-      
-      console.log(`[AUTH] Found KeoSoko account with ID: ${keoSokoUser.id}`);
-      
-      // Verify the password is correct for this emergency path
-      if (password !== "password123") {
-        console.log(`[AUTH] Emergency login failed: Invalid password for KeoSoko`);
-        return res.status(401).json({ error: "Invalid password" });
-      }
-      
-      // Update last login timestamp
-      if (storage.updateLastLogin) {
-        await storage.updateLastLogin(keoSokoUser.id);
-        console.log(`[AUTH] Updated last login for KeoSoko (ID: ${keoSokoUser.id})`);
-      }
-      
-      // Clean any stale data
-      if (storage.updateUser) {
-        await storage.updateUser(keoSokoUser.id, {
-          failedLoginAttempts: 0,
-          accountLockedUntil: null
-        });
-        console.log(`[AUTH] Reset account status for KeoSoko`);
-      }
-      
-      // Generate a fresh JWT token with the correct user data
-      const { token, expiresIn } = generateJWT(keoSokoUser, true);
-      console.log(`[AUTH] Generated token for KeoSoko (ID: ${keoSokoUser.id})`);
-      
-      // Create a new auth token in the database
-      if (storage.createAuthToken) {
-        await storage.createAuthToken(keoSokoUser.id, 30); // 30-day token
-        console.log(`[AUTH] Created persistence token for KeoSoko`);
-      }
-      
-      // First, clear any existing session
-      if (req.session) {
-        req.logout((logoutErr) => {
-          if (logoutErr) {
-            console.log('[AUTH] Warning: Failed to clear session during emergency login:', logoutErr);
-          } else {
-            console.log('[AUTH] Successfully cleared existing session');
-          }
-          
-          // Now regenerate the session with a new ID
-          req.session.regenerate((regenerateErr) => {
-            if (regenerateErr) {
-              console.log(`[AUTH] Session regeneration error: ${regenerateErr}`);
-              return next(regenerateErr);
-            }
-            
-            console.log(`[AUTH] Session regenerated with new ID: ${req.sessionID}`);
-            
-            // Now login with the new session
-            req.login(keoSokoUser, (loginErr) => {
-              if (loginErr) {
-                console.log(`[AUTH] Login failed after session regeneration: ${loginErr}`);
-                return next(loginErr);
-              }
-              
-              console.log(`[AUTH] Emergency login successful for KeoSoko (ID: ${keoSokoUser.id})`);
-              console.log('[AUTH] ======== EMERGENCY LOGIN SUCCESSFUL ========');
-              
-              // Return user data and token
-              res.status(200).json({
-                user: {
-                  ...keoSokoUser,
-                  username: "KeoSoko", // Ensure username is explicitly set
-                  id: keoSokoUser.id,  // Ensure ID is explicitly set
-                },
-                token,
-                expiresIn,
-                emergency: true,
-                timestamp: new Date().toISOString(),
-                verification: {
-                  username: "KeoSoko",
-                  userId: keoSokoUser.id
-                },
-                message: "Emergency login successful for KeoSoko"
-              });
-            });
-          });
-        });
-      } else {
-        // If session doesn't exist for some reason, just return the token
-        console.log('[AUTH] No session found, returning token only');
-        res.status(200).json({
-          user: keoSokoUser,
-          token,
-          expiresIn,
-          emergency: true,
-          noSession: true
-        });
-      }
-    } catch (error) {
-      console.error('[AUTH] Emergency login error:', error);
-      console.log('[AUTH] ======== EMERGENCY LOGIN FAILED ========');
-      next(error);
     }
   });
   

@@ -300,76 +300,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
   }, [user, error, isLoading]);
 
-  // Enhanced login mutation with special handling for test accounts
+  // Sign in through the standard password flow
   const loginMutation = useMutation({
     mutationFn: async (credentials: LoginData) => {
       console.log("Attempting login with credentials:", credentials.username);
 
-      // Special case for KeoSoko user to bypass potential server-side issues
-      if (credentials.username === "KeoSoko") {
-        console.log("Special login flow for KeoSoko account");
-
-        try {
-          // First, clear any existing authentication that might interfere
-          await fetch("/api/logout", {
-            method: "POST",
-            credentials: "include"
-          });
-
-          // Remove any stored tokens
-          removeToken();
-          sessionStorage.clear();
-          localStorage.removeItem('auth_user');
-
-          console.log("Cleared existing auth state for KeoSoko login");
-
-          // Add a delay to ensure logout is processed
-          await new Promise(r => setTimeout(r, 500));
-
-          // Next, try the emergency direct login endpoint
-          const emergencyResponse = await fetch("/api/emergency-login", {
-            method: "POST",
-            headers: { 
-              "Content-Type": "application/json",
-              "X-KeoSoko-Special": "true" // Special header for tracing
-            },
-            body: JSON.stringify({
-              username: "KeoSoko", // Force correct username
-              password: credentials.password,
-              bypassKey: "keosoko-special-login-bypass"
-            }),
-            credentials: "include"
-          });
-
-          if (emergencyResponse.ok) {
-            const data = await emergencyResponse.json();
-            console.log("Emergency login successful:", data);
-
-            // Store user ID to verify it later
-            sessionStorage.setItem('expected_user_id', data.user.id.toString());
-
-            return data as AuthResponse;
-          }
-
-          console.warn("Emergency login failed, trying standard login");
-        } catch (err) {
-          console.warn("Emergency login endpoint failed:", err);
-          // Continue to standard login flow but with special handling
-        }
-      }
-
-      // Standard login flow
       const response = await fetch("/api/login", {
         method: "POST",
-        headers: { 
-          "Content-Type": "application/json",
-          // Add special headers for KeoSoko to help server identify the request and enforce exact case
-          ...(credentials.username === "KeoSoko" ? {
-            "X-Special-Account": "true",
-            "X-Exact-Case": "true",
-            "X-Debug-Info": "keosoko-auth-flow"
-          } : {})
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(credentials),
         credentials: "include"
       });

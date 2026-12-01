@@ -1,0 +1,20 @@
+[
+  {
+    "syntheticJob": "9825cdab-4e8c-4bdd-b647-54bb7dd4c8d5-1.csv",
+    "deleteStatus": 202,
+    "succeeded": true,
+    "subsequentPropertiesStatus": 404
+  },
+  {
+    "syntheticJob": "da8ceead-e07d-4b1b-be2e-e2ddba311fc3-1.pdf",
+    "deleteStatus": 202,
+    "succeeded": true,
+    "subsequentPropertiesStatus": 404
+  },
+  {
+    "syntheticJob": "7b05a318-68ae-41e9-b3f3-bcfd96cc7d71-1.pdf",
+    "deleteStatus": 202,
+    "succeeded": true,
+    "subsequentPropertiesStatus": 404
+  }
+]

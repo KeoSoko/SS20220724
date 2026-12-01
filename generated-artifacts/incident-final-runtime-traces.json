@@ -1,0 +1,227 @@
+{
+  "diagnostic": "incident.v1",
+  "at": "2026-11-20T03:56:24.305Z",
+  "startedAt": "2026-11-20T03:56:21.803Z",
+  "correlationId": "6e3b936d-34ae-4642-abce-7786959c939c",
+  "instance": "d68b6735-6087-41e3-a7d4-32820a91853c",
+  "revision": "be4ab51ed71b7e9dcd90a0d4557bbd6c12bc759c",
+  "kind": "request",
+  "route": "/api/export/jobs/:jobId/download",
+  "method": "GET",
+  "gate": "handler",
+  "durationMs": 2501.76,
+  "status": 200,
+  "interrupted": false,
+  "events": [
+    {
+      "op": "db.acquire",
+      "stage": "authentication",
+      "offsetMs": 1.4,
+      "timing": "acquire_including_connect",
+      "phase": "ok",
+      "durationMs": 0.04,
+      "pool": {
+        "total": 2,
+        "idle": 0,
+        "waiting": 0,
+        "max": 10
+      }
+    },
+    {
+      "op": "db.select",
+      "stage": "authentication",
+      "offsetMs": 2.71,
+      "timing": "client_query_elapsed",
+      "phase": "ok",
+      "durationMs": 1.3
+    },
+    {
+      "op": "db.release",
+      "stage": "authentication",
+      "offsetMs": 2.73,
+      "timing": "connection_held",
+      "phase": "released",
+      "durationMs": 1.32,
+      "destroyed": false,
+      "pool": {
+        "total": 2,
+        "idle": 2,
+        "waiting": 0,
+        "max": 10
+      }
+    },
+    {
+      "op": "db.acquire",
+      "stage": "authentication",
+      "offsetMs": 2.97,
+      "timing": "acquire_including_connect",
+      "phase": "ok",
+      "durationMs": 0.02,
+      "pool": {
+        "total": 2,
+        "idle": 1,
+        "waiting": 0,
+        "max": 10
+      }
+    },
+    {
+      "op": "db.select",
+      "stage": "authentication",
+      "offsetMs": 3.31,
+      "timing": "client_query_elapsed",
+      "phase": "ok",
+      "durationMs": 0.33
+    },
+    {
+      "op": "db.release",
+      "stage": "authentication",
+      "offsetMs": 3.32,
+      "timing": "connection_held",
+      "phase": "released",
+      "durationMs": 0.35,
+      "destroyed": false,
+      "pool": {
+        "total": 2,
+        "idle": 2,
+        "waiting": 0,
+        "max": 10
+      }
+    },
+    {
+      "op": "db.acquire",
+      "stage": "authentication",
+      "offsetMs": 3.46,
+      "timing": "acquire_including_connect",
+      "phase": "ok",
+      "durationMs": 0.02,
+      "pool": {
+        "total": 2,
+        "idle": 1,
+        "waiting": 0,
+        "max": 10
+      }
+    },
+    {
+      "op": "db.update",
+      "stage": "authentication",
+      "offsetMs": 11.5,
+      "timing": "client_query_elapsed",
+      "phase": "ok",
+      "durationMs": 8.04
+    },
+    {
+      "op": "db.release",
+      "stage": "authentication",
+      "offsetMs": 11.53,
+      "timing": "connection_held",
+      "phase": "released",
+      "durationMs": 8.06,
+      "destroyed": false,
+      "pool": {
+        "total": 2,
+        "idle": 2,
+        "waiting": 0,
+        "max": 10
+      }
+    },
+    {
+      "op": "db.acquire",
+      "stage": "authentication",
+      "offsetMs": 12.29,
+      "timing": "acquire_including_connect",
+      "phase": "ok",
+      "durationMs": 0.18,
+      "pool": {
+        "total": 2,
+        "idle": 1,
+        "waiting": 1,
+        "max": 10
+      }
+    },
+    {
+      "op": "db.acquire",
+      "stage": "handler",
+      "offsetMs": 12.38,
+      "timing": "acquire_including_connect",
+      "phase": "ok",
+      "durationMs": 0.12,
+      "pool": {
+        "total": 2,
+        "idle": 0,
+        "waiting": 0,
+        "max": 10
+      }
+    },
+    {
+      "op": "db.select",
+      "stage": "handler",
+      "offsetMs": 12.86,
+      "timing": "client_query_elapsed",
+      "phase": "ok",
+      "durationMs": 0.43
+    },
+    {
+      "op": "db.release",
+      "stage": "handler",
+      "offsetMs": 12.88,
+      "timing": "connection_held",
+      "phase": "released",
+      "durationMs": 0.48,
+      "destroyed": false,
+      "pool": {
+        "total": 2,
+        "idle": 1,
+        "waiting": 0,
+        "max": 10
+      }
+    },
+    {
+      "op": "azure.export_download",
+      "stage": "azure.export_download",
+      "offsetMs": 14.07,
+      "timing": "stage_elapsed",
+      "phase": "start"
+    },
+    {
+      "op": "db.update",
+      "stage": "authentication",
+      "offsetMs": 20.19,
+      "timing": "client_query_elapsed",
+      "phase": "ok",
+      "durationMs": 7.9
+    },
+    {
+      "op": "db.release",
+      "stage": "authentication",
+      "offsetMs": 20.23,
+      "timing": "connection_held",
+      "phase": "released",
+      "durationMs": 7.92,
+      "destroyed": false,
+      "pool": {
+        "total": 2,
+        "idle": 2,
+        "waiting": 0,
+        "max": 10
+      }
+    },
+    {
+      "op": "azure.export_download",
+      "stage": "azure.export_download",
+      "offsetMs": 1052.74,
+      "timing": "stage_elapsed",
+      "phase": "ok",
+      "durationMs": 1038.67
+    },
+    {
+      "op": "azure.export_stream",
+      "stage": "azure.export_download",
+      "offsetMs": 2501.46,
+      "timing": "stage_elapsed",
+      "phase": "ok",
+      "durationMs": 1448.76
+    }
+  ],
+  "omitted": 0,
+  "suppressedSummaries": 0
+}

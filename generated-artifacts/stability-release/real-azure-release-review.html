@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Simple Slips — real Azure gate and final release review</title>
+<style>body{margin:0;background:#f2f5f8;color:#1c293a;font:15px/1.55 system-ui,sans-serif}main{max-width:1100px;margin:28px auto;padding:30px;background:white;border:1px solid #dce2ea;border-radius:12px}h1{font-size:29px;line-height:1.2}h2{font-size:21px;margin-top:30px}table{border-collapse:collapse;width:100%;font-size:14px}td,th{padding:10px;border:1px solid #dce2ea;vertical-align:top;text-align:left}th{background:#edf2f7}code{font:12px/1.5 ui-monospace,monospace;overflow-wrap:anywhere}.good{padding:16px;background:#eaf8ef;border-left:4px solid #22804b}.warning{padding:14px;background:#fff4d9;border-left:4px solid #b87900}.muted{color:#5d6879}.scroll{overflow-x:auto}footer{margin-top:28px;border-top:1px solid #dce2ea;padding-top:15px}@media(max-width:700px){main{margin:0;padding:16px}table{font-size:12px}}</style></head><body><main>
+<p class="muted">13 November 2026 • Africa/Johannesburg • isolated pre-release validation</p>
+<h1>Real Azure gate passed</h1>
+<div class="good"><strong>The prior Azure blocker is cleared.</strong> Existing runtime configuration worked without changing secrets or the application storage integration. Three synthetic exports were uploaded to real Azure, authenticated browser saves completed, saved hashes matched cloud upload hashes, contents/totals were verified and exactly those three blobs were removed. Recommend controlled release review of the exact isolated candidate, subject to explicit acceptance of the remaining documented limits. Nothing was published.</div>
+<h2>1. Exact final revision</h2>
+<table><tr><th>Item</th><th>Evidence</th></tr>
+<tr><td>Final candidate</td><td><code>34d732ea7517890487dfa45832af842c43afecb0</code>, branch <code>release/stability-candidate</code>; clean after commit.</td></tr>
+<tr><td>Previous candidate</td><td><code>d7459f8d154ba9beaf9786995a14246b0efc1ade</code></td></tr>
+<tr><td>Previously verified deployed-source baseline</td><td><code>4dfd5d4f83ebd76c3aaa57bd05776f100ce69eac</code>. Current deployed runtime/revision was not re-queried in this gate.</td></tr>
+<tr><td>This phase's commit</td><td><code>34d732ea7517890487dfa45832af842c43afecb0</code> — validation-only configuration resolver, regression tests, redacted logging, cloud operation evidence, browser evidence labeling and validation guidance/memory.</td></tr>
+<tr><td>Application scope</td><td>No application, build configuration, package, asset or schema changes relative to d7459f8. Prior billing/export repair contents and safety protections remain unchanged. Main work was preserved; this candidate was not merged into main.</td></tr></table>
+
+<h2>2. Configuration diagnosis: names and presence only</h2>
+<p>The initial conclusion of missing runtime account configuration was incorrect. The configuration inventory and actual workspace process exposed different name sets. The old validation launcher compounded this by requiring an explicit account-name argument and forwarding only one name/key pair, discarding the application's supported connection-string path.</p>
+<table><tr><th>Setting name</th><th>Configuration inventory: shared / development / production</th><th>Actual workspace process</th></tr>
+<tr><td><code>SLIPSSTOR1_STORAGE_ACCOUNT_KEY</code></td><td>Present / present / present</td><td>Present</td></tr>
+<tr><td><code>SLIPSSTOR1_STORAGE_ACCOUNT_NAME</code></td><td>Not listed / not listed / not listed</td><td>Present</td></tr>
+<tr><td><code>AZURE_STORAGE_ACCOUNT_NAME</code></td><td>Not listed / not listed / not listed</td><td>Present</td></tr>
+<tr><td><code>AZURE_STORAGE_ACCOUNT_KEY</code></td><td>Not listed / not listed / not listed</td><td>Present</td></tr>
+<tr><td><code>AZURE_STORAGE_CONNECTION_STRING</code></td><td>Not listed / not listed / not listed</td><td>Present; used successfully</td></tr></table>
+<p><strong>Inventory omission is not proof of runtime absence.</strong> The source of the additional runtime injection was not established, and this report does not claim the published process has a particular setting. Actual published-runtime secret values were neither inspected nor returned.</p>
+<p>The application in <code>server/azure-storage.ts</code> reads:</p>
+<ol><li><code>AZURE_STORAGE_CONNECTION_STRING</code> first.</li>
+<li>Otherwise <code>SLIPSSTOR1_STORAGE_ACCOUNT_NAME</code>, falling back to <code>AZURE_STORAGE_ACCOUNT_NAME</code>.</li>
+<li>The corresponding preferred key <code>SLIPSSTOR1_STORAGE_ACCOUNT_KEY</code>, falling back to <code>AZURE_STORAGE_ACCOUNT_KEY</code>.</li></ol>
+<p>A custom explicit service endpoint is supported through the Azure SDK's <code>BlobEndpoint</code> field inside the connection string. The application does not read a separate service-endpoint environment variable. Its container is fixed in code; <code>AZURE_STORAGE_CONTAINER_NAME</code> is not an override in this integration.</p>
+<p>The validation resolver now mirrors that precedence and passes only the selected existing configuration through memory/child environment. No account was guessed, credentials requested, secrets created/rotated/changed, or credential values copied into reports. Console output redacts configured values, extracted credential fields and URLs.</p>
+
+<h2>3. Demonstrated before/after and automated checks</h2>
+<ul><li><strong>Before:</strong> executed the actual original launcher source from d7459f8 in a child with an existing connection string and no account-name argument. It exited before startup with its account-name requirement. No cloud mutation occurred in that reproduction.</li>
+<li><strong>After:</strong> the corrected launcher used the existing connection string, started the unchanged built production application and completed all three real-Azure export journeys.</li>
+<li><strong>New configuration regressions: 8 passed, 0 failed.</strong> Cover original rejection, connection-string precedence, both alias families, confirmed-name fallback, missing configuration, local-mode isolation, unrelated credential exclusion and redaction.</li>
+<li>Changed validation scripts passed syntax checks and actual runtime execution.</li></ul>
+<table><tr><th>Previously completed application gate</th><th>Valid result retained</th></tr>
+<tr><td>Focused behavioral regressions</td><td>138 passed / 16 files</td></tr>
+<tr><td>Full suite</td><td>898 passed, 6 opt-in skipped, 0 failed; 90 files passed and 1 skipped. All 6 gated cases passed in the separate real PostgreSQL run.</td></tr>
+<tr><td>Real PostgreSQL</td><td>6 passed: concurrent claims, exhausted lease transition, stale worker state/file fencing, concurrent controlled retry and alert deduplication.</td></tr>
+<tr><td>Type check</td><td>Passed</td></tr>
+<tr><td>Production-like build</td><td>Passed, with existing chunk-size warnings only.</td></tr>
+<tr><td>Complete baseline/candidate startup and UI</td><td>Authenticated dashboards passed; 10,005 receipts / R12,506.25. Service worker 200 application/javascript; logo 200 image/svg+xml.</td></tr></table>
+<p>These application checks were <strong>not redundantly rerun</strong>: comparison confirms application/build/schema/package inputs are byte-identical to d7459f8. The new Node-based helper checks are separate from the existing Vitest server test set. This phase exercised the actual unchanged built application again with real Azure, not a generated-buffer-only harness.</p>
+<p>The four previously stale failures remain corrected without relaxing safety: private workspace/data/subscription preservation on invite acceptance; no reassignment write requirement; exact accounting-only adapter boundaries and ownership predicates; required migration uniqueness/order without a false final-four assumption. No runtime ownership/accounting change was made to obtain green tests.</p>
+
+<h2>4. Actual real-Azure and browser evidence</h2>
+<p>Used only the explicitly guarded loopback disposable PostgreSQL database, synthetic accounts and a fresh random <code>stability-validation/</code> namespace. The real SDK guard permits only exact synthetic export paths and blocks account/container listing, creation/deletion and lifecycle operations. No customer blob or record was used to discover configuration or validate downloads.</p>
+<p>Created through authenticated export endpoints: CSV job <code>070abfff-de80-4b97-8183-a966b9c80faa</code>, receipt PDF <code>da5e4a3a-2421-4c23-be8b-6b478ca7fa2e</code> and tax PDF <code>1176a70f-e3d6-4792-976c-d63f2093c2d8</code>. All completed. Filters: 1–30 November 2026, Other category, summary enabled, images disabled, category grouping.</p>
+<div class="scroll"><table><tr><th>Format</th><th>Real Azure</th><th>Actual saved contents</th><th>SHA-256: upload equals browser file</th></tr>
+<tr><td>CSV</td><td>Upload 201; download 200</td><td>499,218 bytes; 10,005 rows; R12,506.25</td><td><code>7f1be250c325450ec2d48c5ceecfe41874e533949316f6f86179510b954667f9</code></td></tr>
+<tr><td>Receipt PDF</td><td>Upload 201; download 200</td><td>7,054,985 bytes; 401 pages; 10,005 unique receipt rows, each R1.25; printed total R12,506.25</td><td><code>1566b970d56e0745eddb2ae44e2995f41538ada3c9c80eb52938a8c56608361c</code></td></tr>
+<tr><td>Tax PDF</td><td>Upload 201; download 200</td><td>8,730,462 bytes; 287 pages; 10,005 unique deductible rows, each R1.25; printed deductible total R12,506.25</td><td><code>b0a6f711a5d8031764b72978513d0894adaac450954e21a667c4dcb26b5a42a6</code></td></tr></table></div>
+<p>Chromium <strong>155.0.8059.79</strong> authenticated through the real synthetic-account login API and clicked the actual UI Download buttons. Native download events reported <strong>completed</strong> for each file; on-disk sizes matched received/total bytes. Poppler opened both actual saved PDFs and extracted every unique receipt identifier and all 10,005 R1.25 amounts. The tax report is <strong>Custom Range</strong>, not an untested annual UI claim.</p>
+<table><tr><th>Authenticated browser response</th><th>Confirmed headers</th><th>App request ID</th></tr>
+<tr><td>CSV: 200</td><td>text/csv; attachment matching CSV filename; Content-Length 499218</td><td><code>fdb6ca0b-1fa4-4d3b-ac8d-1d634bcc2f03</code></td></tr>
+<tr><td>Receipt PDF: 200</td><td>application/pdf; attachment matching receipt filename; Content-Length 7054985</td><td><code>f541c567-6b38-4c88-a526-92d70da4c49b</code></td></tr>
+<tr><td>Tax PDF: 200</td><td>application/pdf; attachment matching tax filename; Content-Length 8730462</td><td><code>595901af-0f94-46ff-a19c-5330717e49ac</code></td></tr></table>
+<p>Additional authorization checks against these real-storage-backed jobs: anonymous download <strong>401</strong>; editor/viewer/outsider each listed zero owner jobs and received <strong>404</strong> on owner download. These denied requests did not access Azure objects.</p>
+<p><strong>Cleanup:</strong> only the three exact newly uploaded manifest paths were deleted. All three Azure deletes returned <strong>202</strong>, and exact-object existence checks confirmed absence. No container/customer object was deleted. Browser credential profiles were removed and both disposable services stopped.</p>
+<p>Saved files and browser evidence: <code>generated-artifacts/release-candidate/generated-artifacts/browser-saves/14258d35-874a-4ca5-a29e-a532ea46b084/</code>. Redacted cloud-operation and cleanup manifests are retained in the candidate's ignored generated-artifacts directory. Generated files are not committed or deployed.</p>
+
+<h2>5. Remaining limitations and release recommendation</h2>
+<div class="warning"><strong>Still unverified:</strong> Safari, installed-PWA and physical-device save behavior; historical cause of the sixteen production download server errors; fresh production deployed revision/runtime/schema; actual mail-provider delivery/bounces. Desktop real-Azure success is not evidence for these separate questions.</div>
+<p>Images were disabled in this real-cloud file journey. Earlier missing/stalled/heavy-image and date-boundary regressions remain passing but are not represented as a new real-device/cloud-image test.</p>
+<p><strong>No new schema migration/table/column.</strong> Rollback source remains <code>4dfd5d4f83ebd76c3aaa57bd05776f100ce69eac</code>. Existing job/blob pointers and event JSON remain structurally compatible. Source rollback would reintroduce the earlier repaired behavior and must not automatically reset billing data or mass-retry jobs.</p>
+<p><strong>Recommendation:</strong> the mandatory real-Azure blocker is now closed. This exact candidate is ready for final release review and a controlled release after explicit approval and acceptance of the documented device/incident-evidence limits. Do not publish main's unrelated unpublished features. Successful local/synthetic gates do not establish production incident resolution.</p>
+<h2>6. Initial-release monitoring after separate approval</h2>
+<ol><li>Confirm the actual deployed source/build is the approved candidate and startup/workers are healthy. Read-only check existing billing/export schema and indexes; no new migration is expected.</li>
+<li>Run only explicitly authorized synthetic smoke checks for dashboard, worker/logo MIME, scoped exports and real saved files. Preserve request/worker/storage correlation.</li>
+<li>Monitor queue age, expired leases and exhausted third attempts; confirm stale workers cannot publish over new attempts. No existing-customer job retry without reviewed approval.</li>
+<li>Compare payment alert labels with handler outcomes: ignored/duplicate silence, actionable persisted review alerts, reminder intervals and no blind resend after uncertain delivery. Real inbox/bounce validation remains separate.</li>
+<li>Investigate any download 5xx using redacted request/job/storage status correlation. Do not assign a historical Azure/database cause without evidence.</li>
+<li>Keep provider reconciliation as the prior dry run: two recovery candidates and one identity-review case. Fresh exact-identity review and explicit authorization are required before any settlement.</li></ol>
+<footer>No publication/push/deployment, production migration, billing-provider mutation, charge/refund, customer message, webhook replay, customer recovery or existing-customer export retry occurred. Only disposable synthetic records and the three new test-owned Azure blobs were used. No credential values, connection strings, SAS URLs or authentication tokens are included in this report.</footer>
+</main></body></html>

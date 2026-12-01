@@ -1,0 +1,114 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Simple Slips stability repair review</title><style>body{margin:0;background:#f5f7fa;color:#182736;font:15px/1.6 system-ui,sans-serif}main{max-width:1080px;margin:32px auto;padding:32px;background:white;border:1px solid #dde3e8;border-radius:8px}h1{font-size:26px}p{color:#40576a}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.65 ui-monospace,monospace} @media print{body{background:white}main{border:0;margin:0;padding:0}}</style><main><h1>Simple Slips stability repair review</h1><p>Prepared for review only. No deployment or customer-data recovery was performed.</p><pre># Simple Slips stability repair review
+
+Prepared 13 November 2026. **Preparation only; incident resolution is not claimed.**
+
+## Boundaries and exact revisions
+
+- Production investigation baseline: **13 November 2026, 06:54:23 SAST**.
+- Verified deployed build: `a8b5c42b`, source `4dfd5d4f83ebd76c3aaa57bd05776f100ce69eac`.
+- Workspace inspected before changes: `6a4e4d079fefefea1b09a92d9efa6ea9d34325df`, initially clean.
+- Billing repair: **`54bf497267ae01fe3937da3a786276639e90e942`**.
+- Export repair: **`926c04214581271b1088dd7edc01fc71c7d5e078`**.
+
+No deployment, push, charge, refund, webhook replay, customer communication, production repair, or retry of an existing customer export was performed. Production SQL was read-only. Provider requests were GET transaction verification and GET exact subscription reads only. Test data was synthetic and isolated; no account records were created.
+
+The existing workspace-only card-management/first-payment changes were preserved. The two repair commits contain only the repairs and their tests, not those earlier changes. The combined repair-only patch passes an application check against an isolated copy of the deployed source. **Publishing this whole workspace would nevertheless include the pre-existing unpublished work.** A coordinated release should select the two repair commits onto the reviewed deployed baseline and build/test that assembled candidate before approval.
+
+## Billing repair
+
+### Demonstrated baseline regressions
+
+- An `ignored / invoice_not_due` result sent an admin message labelled Payment Failed.
+- Running the same overdue cohort twice sent the unchanged summary twice.
+- Production had seven sampled ignored outcomes adjacent to failure-alert sends, and 221 overdue-summary sends across 25 accounts in seven days.
+
+### New notification rules
+
+- Only an **applied** due renewal failure is labelled Payment Failed.
+- Ignored and duplicate outcomes send no failure alert.
+- Unresolved identity, stale identity and processing exceptions use **Renewal processing needs review**, not a decline label.
+- A durable `billing_admin_notification` event is claimed before sending, under a transaction advisory lock. It records outcome/reason and invoice identity when available.
+- Same incident is suppressed across repeated processing. Provider delivery uncertainty remains `delivery_unconfirmed`, or `sending` if interrupted, for explicit review; there is no automatic resend of an ambiguous send.
+- Unchanged overdue summaries have a **24-hour reminder interval**. Changed account/due-date/payment/outcome/reason cohorts alert immediately. Elapsed-day counters and changing error text do not create new incidents.
+- Empty cohorts record clearance without sending email, allowing a later recurrence to alert.
+- A false/throwing send is not recorded as successful.
+
+No settlement, due-date classification, subscription-identity validation, paid-event handling, invoice-ledger deduplication, entitlement or customer-notification policy was changed. Tests exercise actual renewal mutation behavior, including one customer notification on an applied invoice and no mutation for paid, stale, future-due or late failure events.
+
+Relevant code: `server/billing-admin-alerts.ts`, `server/routes.ts`, `server/billing-service.ts`.
+
+## Export repair
+
+### Demonstrated defects and narrow changes
+
+1. **Interrupted final attempt:** previously an expired third attempt was excluded from claiming forever. The queue now terminally fails exhausted abandoned attempts with `attempt_limit_exhausted`. Live unexpired third attempts are left alone.
+2. **Controlled retry:** verified-email, owner-scoped `POST /api/export/jobs/:jobId/retry` accepts only failed jobs. It creates a new UUID/file namespace, retains the original attempt count, and serializes duplicate retry requests through the original job row. Repeated clicks return the same retry job. The exports page has an explicit confirmation and retry action. No existing job was retried.
+3. **Stale workers:** heartbeat and terminal writes require the exact attempt and an unexpired processing lease. Outputs remain attempt-specific; stale uploads cannot publish over the active attempt and only their own output is deleted.
+4. **Silent receipt truncation:** a safe fixture reproduced the old 10,000-receipt cap. CSV, PDF and tax selection now use the existing unbounded, user-scoped storage operation.
+5. **Annual boundary:** a safe fixture reproduced a Johannesburg year-boundary omission. Annual tax selection now uses Johannesburg calendar years, matching custom range semantics.
+6. **Stalled image bodies:** the previous logo fetch cleared its timer after headers, before body reading. The deadline now covers both and explicitly races a stalled body. The real Azure SDK receipt-image path passed a separate local HTTP test with a stalled response body; **no Azure receipt-image timeout change was needed**.
+
+### Diagnostics, not an invented root cause
+
+Production's 16 download server errors were aggregate metrics. Their individual exceptions/Azure statuses were unavailable. New download middleware logs a server-generated request correlation ID at start and finish/close, pseudonymous job/account/workspace, response status and elapsed time. Error evidence records a stage, safe error type/code, Azure status/request ID when supplied, and function-only stack frames. It excludes arbitrary messages, bodies, URLs and signed query strings.
+
+No Azure/database cause was inferred from missing evidence, and neither service was broadly restructured.
+
+Relevant code: `server/background-export-service.ts`, `server/export-service.ts`, `server/export-image-fetch.ts`, `server/export-request-diagnostics.ts`, `server/routes.ts`, `client/src/pages/exports-page.tsx`.
+
+## Read-only reconciliation dry run
+
+Unlike the original cutoff report, the following includes fresh authenticated provider GET reads on 13 November. Exact references were resolved privately; no full references, customer codes, authorization codes, emails or credentials are included here.
+
+All three transaction verification requests returned HTTP 200, live mode, success, exact reference matches, **R49.00 ZAR**, and matching local email/customer/plan evidence. Each exact subscription fetch returned active and contained exactly one invoice-history transaction matching the payment reference and amount, with `status=success`. The transaction verification responses themselves omitted subscription and invoice identities; the exact payment link was established through subscription invoice history instead.
+
+| Event / masked reference | Account pseudonym | Provider paid time SAST | Provider next payment SAST | Local state/recovery at fresh read |
+|---|---|---|---|---|
+| 22842 / …fc46a5 | acct-c8ffe9 | 11 Nov 13:00:48 | 11 Dec 12:58:00 | Active plan 2; local next date still 11 Sep 13:00:39.678; active identity; no matching ledger row |
+| 22875 / …891e2d | acct-f7e6c8 | 11 Nov 17:45:30 | 11 Dec 17:34:00 | Active plan 2; local next date still 11 Sep 17:45:23.757; active identity; no matching ledger row |
+| 23076 / …b1a7ee | acct-7d04bb | 12 Nov 15:30:50 | 12 Dec 15:28:00 | Active plan 2; local next date still 12 Nov 15:28:11; identity unresolved; no matching ledger row |
+
+For all three, current local catalog price matches R49 monthly; no cancellation intent, competing pending checkout or mobile-platform subscription marker was found. These matches establish candidates, not permission to mutate.
+
+### Proposed actions, not executed
+
+- **First two:** candidates for exact-reference legacy renewal recovery using existing guarded settlement/preview logic. Before execution, obtain and review that mechanism's complete current snapshot and confirmation fingerprint, including historical interval/accounting evidence. Under the existing owner settlement lock, reverify the same provider relationship and reference, enforce unique ledger identity, and apply the verified provider next-payment boundary only if the approved classification permits it. Do not infer a new month by adding a duration locally.
+- **Third:** block settlement until the existing unresolved identity is reviewed against the exact provider subscription/customer/plan and payment-linked history. Use the existing narrowly scoped identity-review mechanism if explicitly approved; do not create a second identity, guess attribution from email alone, or bulk-reset billing state.
+- **All three:** no current matching local payment means no recorded local recovery of these references. There were no production writes. This document is an evidence dry run, **not an executed administrative settlement preview or an approval fingerprint**. No automatic action is authorized by it.
+
+The acknowledged normal webhook path still processes asynchronously; loss was not established. Existing durable schema-deferral/replay behavior was left intact, and no competing replay path was added.
+
+## Validation evidence
+
+- Before changes: executable reproductions failed for ignored failure alerts, unchanged summary repeats and interrupted exhausted exports.
+- Untouched workspace baseline: the large-export fixture stopped at 10,000 rows and the Johannesburg annual tax boundary fixture failed; repaired versions pass.
+- Focused repair and renewal/settlement regressions: **109 passed**.
+- Final full suite: **931 passed, 3 failed, 934 total; 90 passing files, 2 failing files**.
+- The same three failures were reproduced on an isolated untouched `6a4e4d0…` baseline:
+  - two `server/invite-accept-no-cancel.test.ts` failures;
+  - one `server/manual-legacy-paystack-accounting-settlement.test.ts` source-range assertion failure.
+  These were not weakened or repaired as unrelated scope. The full suite is **not green**.
+- `npm run check`: passed.
+- `npm run build`: passed (Vite frontend + ESM/esbuild backend with existing createRequire banner). Existing large-chunk/Browserslist warnings remain.
+- Synthetic **10,005 receipts**: CSV 10,005 data rows; PDF summary 10,005; tax report 10,005 and **R12,506.25** deductible total. No second account's receipt included.
+- Actual generated PDF and tax bytes were opened with PDF.js and checked against small fixture counts/content/totals. Empty, date/category boundary, 25 missing-image and 30 included-image fixtures passed.
+- Isolated HTTP requests exercised actual download handler source, deployed email-verification middleware, attachment bytes, list ownership, anonymous/unverified rejection, other-owner 404, pending 409, expiry 410 and correlated storage 500.
+- Retry tests passed owner isolation, duplicate clicks, filter preservation, nonfailed rejection and forbidden user/workspace scope injection.
+- Worker tests passed stale generation, stale upload publication and storage-failure fencing.
+- The public auth page rendered. **The authenticated retry UI was not browser-tested.** No real customer sign-in or customer/device download was attempted.
+
+Tests used fixture identities and mocked storage/database boundaries except for actual PDF generation/parsing and the local stalled-body HTTP/Azure SDK test. They do not establish real PostgreSQL multi-process contention behavior or end-to-end production storage reliability.
+
+## Schema, release validation and rollback
+
+- **No new migration or table/column requirement.** Existing `billing_events` JSONB/processed fields and `export_jobs` fields/indexes are used. Existing export startup schema behavior was not changed or invoked against production.
+- New notification claims are additive event data. Older code can ignore them; retain the evidence during rollback. Rolling back billing code reintroduces the old misleading/repeated notification behavior.
+- New retry jobs use existing schema and unique IDs; older workers can process them without reusing the original file namespace. Keep attempt fences; do not reset original attempt counts.
+- Before an approved release: assemble the repair-only candidate on the deployed baseline, rerun checks/build/focused tests, review the three known baseline test failures and notification rules, and exercise PostgreSQL concurrent claims/retry locking with isolated test data.
+- After an approved release, before calling the incident resolved: confirm deployment source, use an authorized fixture account to generate/list/download CSV/PDF/tax outputs, verify byte counts/totals and expiry, interrupt a fixture third attempt, verify explicit retry and stale-worker fencing, and observe correlated request errors plus summary cadence.
+- Whole-team export is **not implemented by these routes**: exports remain personal/user-scoped, including for team members. No new broad team-data permission was introduced. Cross-member team reporting remains a separately scoped product decision.
+- Safari/installed-app save behavior, live SendGrid inbox/bounce delivery, underlying database/provider connectivity failures, and a production cause for the 16 aggregate download errors remain unverified.
+- The application workflow was not restarted to exercise new background jobs: that could send notifications or process existing data. Verification instead used isolated HTTP fixtures and a production build. No repair or retry was run on customer records.
+
+**Stop point:** review these revisions, notification rules and reconciliation evidence. Publishing and customer-data recovery require separate explicit approval.
+</pre></main></html>

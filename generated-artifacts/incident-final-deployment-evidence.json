@@ -1,0 +1,12 @@
+{
+  "observedAt": "2026-11-20T04:00:10.572Z",
+  "success": true,
+  "latestBuild": {
+    "id": "a8b5c42b-859e-49dd-b28d-a126d6379008",
+    "status": "success",
+    "timeCreated": "2026-10-26T19:51:23.424Z",
+    "timeUpdated": "2026-10-26T19:55:58.522Z"
+  },
+  "sourceRevision": "4dfd5d4f83ebd76c3aaa57bd05776f100ce69eac",
+  "sourceEvidence": "Git commit line in the detailed build log, not local HEAD or /api/version"
+}

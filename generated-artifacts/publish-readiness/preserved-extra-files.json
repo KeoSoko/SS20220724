@@ -1,0 +1,20 @@
+[
+  {
+    "original": "code-backup-20251101-135842.tar.gz",
+    "preservedAt": "generated-artifacts/publish-readiness/preserved-extra-files/code-backup-20251101-135842.tar.gz",
+    "files": 1,
+    "sha256": "dce01c4669e01e54d631c34f32d6d255f2c1b5bd5ba8f1ff8413a8046cd25c0f"
+  },
+  {
+    "original": "attached_assets/testing_screenshot",
+    "preservedAt": "generated-artifacts/publish-readiness/preserved-extra-files/attached_assets/testing_screenshot",
+    "files": 21,
+    "sha256": "9435e9cdfb2c7d1acca66b7b66d6cff07db753456549fe0a558d2cc2dd99ac6b"
+  },
+  {
+    "original": "attached_assets/image_1794298471124.png",
+    "preservedAt": "generated-artifacts/publish-readiness/preserved-extra-files/attached_assets/image_1794298471124.png",
+    "files": 1,
+    "sha256": "375c751142c82b24f2d9e3aa3b6044564cc9faff05bca385315d228bfd40504b"
+  }
+]

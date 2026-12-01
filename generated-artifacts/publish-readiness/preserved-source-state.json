@@ -1,0 +1,32 @@
+{
+  "originalBranch": "codex/healthy-card-change",
+  "originalHead": "1e5c4d8d514630118f72c79eb6dde62b6740a5aa",
+  "branchRefs": {
+    "refs/heads/codex/emergency-billing-schema-compat": "93f613f6392bae0dd52e33acadf62c8638047ea3",
+    "refs/heads/codex/healthy-card-change": "1e5c4d8d514630118f72c79eb6dde62b6740a5aa",
+    "refs/heads/codex/paystack-cancellation-phase3": "baa648ac9b85ad0832e44611b0cf8d152f7d205d",
+    "refs/heads/codex/pre-customer-export-deploy-20260827": "d45cfd0c2755791befbff374b857efdd022ff446",
+    "refs/heads/codex/tiaan-payment-recovery": "56a5cce8278f4be9c62ccd2713f717e2a2fcff74",
+    "refs/heads/main": "597aece4666ae2ac40a46987040ec7a38796d286",
+    "refs/heads/release/stability-candidate": "34d732ea7517890487dfa45832af842c43afecb0",
+    "refs/heads/repair/transaction-diagnostics": "be4ab51ed71b7e9dcd90a0d4557bbd6c12bc759c",
+    "refs/heads/replit-agent": "a893c311d095ebd3e9e5b41953b2f2f6de68095e",
+    "refs/heads/subrepl-07tc0pua": "b8d8ad7f7fa2d090e50730d1f11fbaae21f59a7e",
+    "refs/heads/subrepl-15w0v14v": "10550dda1852b08de8666e41360d4cbc651ee169",
+    "refs/heads/subrepl-41c42evj": "853916db28c39dafd94d3057608b7a59042ced2e",
+    "refs/heads/subrepl-780n8lo7": "cd7681739c383b6e7691a0e891ccfd6d9f235e6b",
+    "refs/heads/subrepl-85aoteib": "7a20f38228170a622d7250d0eb0c83e733601d17",
+    "refs/heads/subrepl-aw0sxoie": "5d2475651a9a8583cc64bd601adca8430529110d",
+    "refs/heads/subrepl-belcuglh": "87f6088d3befb802e91b7693d5484b94feb84097",
+    "refs/heads/subrepl-id84kzl5": "23e4407c86a83fff0fa8a98400ebc4e5a5fcbf92",
+    "refs/heads/subrepl-rbin3x2j": "161a5b51ca7f2d7e9f50eea461d9eac8854ea6d2"
+  },
+  "configHashes": {
+    ".replit": "4d5d8fd8fabfc42c5f04ff4fa795967f93b5307972c24906c37c93d70b646942",
+    "replit.nix": "01943bc104932da09715bd4f14b5090bf933c05218212af97ada7e9eab0aac08",
+    "package-lock.json": "7eb9d0aff160056cf0e6aae109db5ffa6466916922dacf83e332e094074bd64a"
+  },
+  "selectedRevision": "be4ab51ed71b7e9dcd90a0d4557bbd6c12bc759c",
+  "knownRollbackSource": "4dfd5d4f83ebd76c3aaa57bd05776f100ce69eac",
+  "knownRollbackBuild": "a8b5c42b-859e-49dd-b28d-a126d6379008"
+}

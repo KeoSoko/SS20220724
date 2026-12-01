@@ -499,6 +499,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAuthToken(data.token);
     },
     onError: (error: Error) => {
+      if ((error as Error & { status?: number }).status === 503) {
+        toast({
+          title: "Couldn't refresh session",
+          description: "Please try again.",
+          variant: "destructive",
+        });
+        return;
+      }
       toast({
         title: "Session expired",
         description: "Please log in again.",

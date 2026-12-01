@@ -25,6 +25,7 @@ declare global {
     interface User extends SelectUser {}
     interface Request {
       jwtUser?: SelectUser;
+      jwtSessionId?: string;
     }
   }
 }
@@ -90,13 +91,13 @@ async function comparePasswords(supplied: string, stored: string) {
  * @param rememberMe Whether to generate a long-lived token
  * @returns JWT token string and expiration time
  */
-function generateJWT(user: SelectUser, rememberMe = false): { token: string, expiresIn: number, jti: string } {
+function generateJWT(user: SelectUser, rememberMe = false, sessionId?: string): { token: string, expiresIn: number, jti: string } {
   // Set token expiration time based on remember me preference
   // Use environment variable for regular sessions, 30 days for remember me
   const regularExpiration = JWT_EXPIRES_IN === "24h" ? 60 * 60 * 24 : 60 * 60 * 8; // 24 hours or 8 hours
   const expiresIn = rememberMe ? 60 * 60 * 24 * 30 : regularExpiration; // in seconds
   
-  const jti = randomBytes(32).toString("hex");
+  const jti = sessionId || randomBytes(32).toString("hex");
   const payload = {
     sub: user.id,         // Standard JWT claim for subject (user ID)
     username: user.username, // Directly embed username for verification
@@ -361,6 +362,7 @@ export function jwtAuthMiddleware(req: Request, res: Response, next: NextFunctio
       // Set both user properties for compatibility
       req.jwtUser = user;
       req.user = user;
+      req.jwtSessionId = typeof decoded.jti === 'string' ? decoded.jti : undefined;
       next();
     }).catch(err => {
       log(`JWT auth error fetching user: ${err}`, 'auth');
@@ -1478,7 +1480,7 @@ export function setupAuth(app: Express) {
   });
   
   // Generate new JWT token when already authenticated
-  app.post("/api/token", (req: Request, res: Response) => {
+  app.post("/api/token", async (req: Request, res: Response) => {
     console.log('[AUTH] Token refresh request received');
     
     if (!isAuthenticated(req)) {
@@ -1492,17 +1494,25 @@ export function setupAuth(app: Express) {
     const user = getUser(req)!;
     console.log(`[AUTH] Generating new token for user: ${user.username} (${user.id})`);
     
-    const { token, expiresIn } = generateJWT(user);
-    
-    // Create auth token in database if supported
-    if (storage.createAuthToken) {
-      storage.createAuthToken(user.id, 1).catch(err => {
-        log(`Failed to create auth token: ${err}`, 'auth');
-      });
+    try {
+      // Reuse a tracked session so refreshes do not count as additional devices.
+      // A bearer takes precedence over a cookie, including when it is a legacy token.
+      const sessionId = req.headers.authorization ? req.jwtSessionId : (req.session as any)?.authTokenId;
+      const { token, expiresIn, jti } = generateJWT(user, false, sessionId);
+      if (sessionId) {
+        if (!storage.renewAuthToken) throw new Error("Authentication persistence is unavailable");
+        const renewed = await storage.renewAuthToken(user.id, jti, 1);
+        if (!renewed) return res.status(401).json({ error: "Session revoked", message: "Please sign in again." });
+      } else {
+        if (!storage.createAuthToken) throw new Error("Authentication persistence is unavailable");
+        await storage.createAuthToken(user.id, 1, jti);
+      }
+      console.log('[AUTH] Token refreshed successfully');
+      return res.json({ token, expiresIn });
+    } catch (err) {
+      log(`Failed to create auth token: ${err}`, 'auth');
+      return res.status(503).json({ error: "Token refresh unavailable", message: "Please try again." });
     }
-    
-    console.log('[AUTH] Token refreshed successfully');
-    res.json({ token, expiresIn });
   });
   
   // Clean up expired tokens periodically if using database storage

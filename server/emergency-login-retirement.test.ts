@@ -2,6 +2,7 @@ import { once } from "node:events";
 import type { Server } from "node:http";
 import express from "express";
 import session from "express-session";
+import jwt from "jsonwebtoken";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { hashPassword, setupAuth } from "./auth";
 
@@ -22,12 +23,13 @@ vi.mock("./storage", () => ({
     getUser: async (id: number) => accounts.get(id),
     getUserByUsername: async (username: string) =>
       [...accounts.values()].find((account) => account.username === username),
-    createAuthToken: async (userId: number, _days: number, id: string) => {
+    createAuthToken: vi.fn(async (userId: number, _days: number, id: string) => {
       const token = { id, userId };
       activeTokens.set(id, token);
       return token;
-    },
+    }),
     getAuthTokenByToken: async (id: string) => activeTokens.get(id),
+    renewAuthToken: vi.fn(async (userId: number, id: string) => activeTokens.get(id)?.userId === userId),
     revokeAuthToken: async (id: string) => activeTokens.delete(id),
     updateUser: vi.fn().mockResolvedValue(undefined),
     enforceSessionLimit: vi.fn().mockResolvedValue(undefined),
@@ -109,5 +111,86 @@ describe("retiring emergency sign-in", () => {
 
     const fresh = await login("KeoSoko");
     expect((await whoAmI({ cookie: fresh.cookie })).status).toBe(200);
+  });
+
+  it("rejects an emergency bearer without a persisted jti even with a valid cookie", async () => {
+    const other = await login("another-user");
+    const emergencyToken = jwt.sign({ sub: 1, username: "KeoSoko", jti: "unpersisted-emergency-session", remember: true }, process.env.JWT_SECRET!, { expiresIn: "30d" });
+    for (const headers of [
+      { authorization: `Bearer ${emergencyToken}` },
+      { authorization: `Bearer ${emergencyToken}`, cookie: other.cookie },
+    ]) {
+      expect((await fetch(origin + "/api/user", { headers })).status).toBe(401);
+    }
+    expect((await fetch(origin + "/api/user", { headers: { cookie: other.cookie } })).status).toBe(200);
+  });
+
+  it("uses a valid bearer after clearing an affected legacy cookie", async () => {
+    const affected = await login("KeoSoko");
+    const other = await login("another-user");
+    await removeSessionMarker(affected.cookie);
+    const response = await fetch(origin + "/api/user", { headers: { cookie: affected.cookie, authorization: `Bearer ${other.token}` } });
+    expect(response.status).toBe(200);
+    expect((await response.json()).username).toBe("another-user");
+    expect((await fetch(origin + "/api/user", { headers: { cookie: affected.cookie } })).status).toBe(401);
+  });
+
+  it("persists a refresh credential before returning it and keeps the current session usable", async () => {
+    const current = await login("another-user");
+    const currentJti = (jwt.decode(current.token) as jwt.JwtPayload).jti;
+    const sessionCount = activeTokens.size;
+    const response = await fetch(origin + "/api/token", { method: "POST", headers: { cookie: current.cookie, authorization: `Bearer ${current.token}` } });
+    expect(response.status).toBe(200);
+    const refreshed = await response.json();
+    const decoded = jwt.decode(refreshed.token) as jwt.JwtPayload;
+    expect(decoded.jti).toBe(currentJti);
+    expect(activeTokens.size).toBe(sessionCount);
+    expect(activeTokens.get(decoded.jti!)).toMatchObject({ userId: 2 });
+    expect((await fetch(origin + "/api/user", { headers: { authorization: `Bearer ${refreshed.token}` } })).status).toBe(200);
+    expect((await fetch(origin + "/api/user", { headers: { cookie: current.cookie } })).status).toBe(200);
+    activeTokens.delete(decoded.jti!);
+    expect((await fetch(origin + "/api/user", { headers: { authorization: `Bearer ${refreshed.token}` } })).status).toBe(401);
+  });
+
+  it("does not return a refreshed token when persistence fails", async () => {
+    const current = await login("another-user");
+    vi.mocked(storage.renewAuthToken!).mockRejectedValueOnce(new Error("synthetic persistence failure"));
+    const response = await fetch(origin + "/api/token", { method: "POST", headers: { authorization: `Bearer ${current.token}` } });
+    expect(response.status).toBe(503);
+    expect(await response.json()).not.toHaveProperty("token");
+    expect((await fetch(origin + "/api/user", { headers: { authorization: `Bearer ${current.token}` } })).status).toBe(200);
+  });
+
+  it("refreshes a cookie-only session without creating a new device", async () => {
+    const current = await login("another-user");
+    const sessionCount = activeTokens.size;
+    const response = await fetch(origin + "/api/token", { method: "POST", headers: { cookie: current.cookie } });
+    expect(response.status).toBe(200);
+    const refreshed = await response.json();
+    expect((jwt.decode(refreshed.token) as jwt.JwtPayload).jti).toBe((jwt.decode(current.token) as jwt.JwtPayload).jti);
+    expect(activeTokens.size).toBe(sessionCount);
+    expect((await fetch(origin + "/api/user", { headers: { authorization: `Bearer ${refreshed.token}` } })).status).toBe(200);
+  });
+
+  it("refreshes a legacy bearer for the bearer user, even with a different user's cookie", async () => {
+    const otherCookie = await login("KeoSoko");
+    const legacy = jwt.sign({ sub: 2, username: "another-user" }, process.env.JWT_SECRET!, { expiresIn: "1d" });
+    const response = await fetch(origin + "/api/token", { method: "POST", headers: { cookie: otherCookie.cookie, authorization: `Bearer ${legacy}` } });
+    expect(response.status).toBe(200);
+    const refreshed = await response.json();
+    const decoded = jwt.decode(refreshed.token) as jwt.JwtPayload;
+    expect(decoded.sub).toBe(2);
+    expect(activeTokens.get(decoded.jti!)).toMatchObject({ userId: 2 });
+    const bearerResponse = await fetch(origin + "/api/user", { headers: { authorization: `Bearer ${refreshed.token}` } });
+    expect((await bearerResponse.json()).username).toBe("another-user");
+    expect((await fetch(origin + "/api/user", { headers: { cookie: otherCookie.cookie } })).status).toBe(200);
+  });
+
+  it("rejects refresh when the session is revoked during renewal", async () => {
+    const current = await login("another-user");
+    vi.mocked(storage.renewAuthToken!).mockResolvedValueOnce(false);
+    const response = await fetch(origin + "/api/token", { method: "POST", headers: { authorization: `Bearer ${current.token}` } });
+    expect(response.status).toBe(401);
+    expect(await response.json()).not.toHaveProperty("token");
   });
 });

@@ -21,4 +21,10 @@ The category routing in `server/index.ts` is explicit to avoid accidental matche
 - Auth rate limit category: `/api/login`, `/api/register`, `/api/logout`, `/api/reset-password`, `/api/verify-email`, `/api/resend-verification`, `/api/token`, `/api/invalidate-tokens`.
 - Upload rate limit category: `/api/profile/picture`, `/api/receipts`, `/api/receipts/scan`, `/api/business-profile/logo`, `/api/webhooks/inbound-email`.
 - Search rate limit category: paths prefixed with `/api/search`, `/api/smart-search`, `/api/receipts/search`, `/api/receipts/smart-search`, `/api/tax/ask`, `/api/tax-assistant`.
-- Large body parser category: `/api/profile/picture`, `/api/receipts`, `/api/receipts/scan`, `/api/business-profile/logo`.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:112eb00463efc22a475f0f67f1a0b6ca967ad51b0250306a770619297d824841 -->
+
+- Large body parser category: `/api/profile/picture`, `/api/receipts`, `/api/receipts/scan`, `/api/business-profile/logo`, and POST `/api/receipts/:id/attach-image`.
+
+<!-- /coderabbit-ai-generated:v1 -->

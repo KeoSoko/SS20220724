@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 
 const routes = readFileSync(new URL("./routes.ts", import.meta.url), "utf8");
 const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+const bodyParser = readFileSync(new URL("./request-body-parser.ts", import.meta.url), "utf8");
 const paystackClient = readFileSync(
   new URL("../client/src/components/paystack-billing.tsx", import.meta.url),
   "utf8",
@@ -343,7 +344,8 @@ describe("Paystack route safety invariants", () => {
   });
 
   it("captures and verifies the exact raw webhook body", () => {
-    expect(index).toContain("rawBody = Buffer.from(body)");
+    expect(index).toContain("app.use(createRequestBodyParser(DEFAULT_BODY_LIMIT, UPLOAD_BODY_LIMIT))");
+    expect(bodyParser).toContain("rawBody = Buffer.from(body)");
     const source = routeSource(
       'app.post("/api/billing/paystack/webhook"',
       'app.post("/api/billing/verify-subscription"',

@@ -13,6 +13,7 @@ import { initializeDatabase } from "./db";
 import { startBackgroundExportWorker } from "./background-export-service";
 import { startAccountBlobCleanupWorker } from "./account-blob-cleanup-worker";
 import { startLifecycleEmailWorker } from "./lifecycle-email-scheduler";
+import { createRequestBodyParser, uploadEndpointsWithLargeBodies } from "./request-body-parser";
 
 const app = express();
 
@@ -50,13 +51,6 @@ const authEndpoints = new Set([
   '/api/resend-verification',
   '/api/token',
   '/api/invalidate-tokens',
-]);
-
-const uploadEndpointsWithLargeBodies = new Set([
-  '/api/profile/picture',
-  '/api/receipts',
-  '/api/receipts/scan',
-  '/api/business-profile/logo',
 ]);
 
 const uploadRateLimitEndpoints = new Set([
@@ -147,24 +141,7 @@ app.use((req, res, next) => {
   }
 });
 
-app.use((req, res, next) => {
-  const limit = uploadEndpointsWithLargeBodies.has(req.path) ? UPLOAD_BODY_LIMIT : DEFAULT_BODY_LIMIT;
-
-  express.json({
-    limit,
-    verify: (request, _response, body) => {
-      if ((request as Request).path === '/api/billing/paystack/webhook') {
-        (request as Request & { rawBody?: Buffer }).rawBody = Buffer.from(body);
-      }
-    },
-  })(req, res, (jsonErr) => {
-    if (jsonErr) {
-      return next(jsonErr);
-    }
-
-    express.urlencoded({ extended: false, limit })(req, res, next);
-  });
-});
+app.use(createRequestBodyParser(DEFAULT_BODY_LIMIT, UPLOAD_BODY_LIMIT));
 // Configure MIME types for static files
 app.use((req, res, next) => {
   // Set correct MIME types for JavaScript files

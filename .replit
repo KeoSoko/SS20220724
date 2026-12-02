@@ -8,7 +8,8 @@ channel = "stable-24_05"
 [deployment]
 deploymentTarget = "cloudrun"
 run = ["sh", "-c", "NODE_ENV=production node dist/index.js"]
-build = ["sh", "-c", "npm run build"]
+# The publishing workspace must not contain local diagnostics or database fixtures.
+build = ["sh", "-c", "if [ -e ./generated-artifacts ] || [ -L ./generated-artifacts ]; then echo 'Publishing blocked: generated-artifacts is present. Use a clean publishing workspace.' >&2; exit 1; fi; exec npm run build"]
 
 [[ports]]
 localPort = 5000

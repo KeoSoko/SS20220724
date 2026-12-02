@@ -165,7 +165,16 @@ export interface LegacyRenewalSettlementSnapshot {
   } | null;
 }
 
+// Paystack invoice period_end is inclusive to the second.
+function invoiceNextPaymentDate(periodEnd?: string | null) {
+  if (!isIsoDate(periodEnd)) return null;
+  const boundary = new Date(Date.parse(periodEnd) + 1000);
+  return Number.isFinite(boundary.getTime()) ? boundary.toISOString() : null;
+}
+
 export interface LegacyRenewalSettlementPreview {
+  invoicePeriodEnd: string | null;
+  nextPaymentDate: string | null;
   current: {
     nextBillingDate: string | null;
     entitlementExpiresAt: string | null;
@@ -351,14 +360,18 @@ function previewFor(
   const appliesEntitlement = outcome === "payment_and_entitlement_applied";
   const appliesPayment = appliesEntitlement
     || outcome === "payment_applied_entitlement_already_granted";
+  const invoicePeriodEnd = snapshot.providerInvoice?.periodEnd ?? null;
+  const nextPaymentDate = invoiceNextPaymentDate(invoicePeriodEnd);
   return {
+    invoicePeriodEnd,
+    nextPaymentDate,
     current,
     proposed: {
       nextBillingDate: appliesEntitlement
-        ? snapshot.providerSubscription?.nextPaymentDate ?? current.nextBillingDate
+        ? nextPaymentDate ?? current.nextBillingDate
         : current.nextBillingDate,
       entitlementExpiresAt: appliesEntitlement
-        ? snapshot.providerSubscription?.nextPaymentDate ?? current.entitlementExpiresAt
+        ? nextPaymentDate ?? current.entitlementExpiresAt
         : current.entitlementExpiresAt,
       totalPaid: appliesPayment && current.totalPaid !== null && payment
         ? current.totalPaid + payment.amount
@@ -443,18 +456,20 @@ export function classifyLegacyRenewalSettlement(
     || providerSubscription.planCode !== input.planCode) {
     return review("provider_relationship_mismatch");
   }
+  const settledBoundary = invoiceNextPaymentDate(snapshot.providerInvoice?.periodEnd);
   if (!isIsoDate(providerSubscription.renewalPeriodStart)
     || !isIsoDate(providerSubscription.renewalPeriodEnd)
     || !isIsoDate(providerSubscription.nextPaymentDate)
     || Date.parse(providerSubscription.renewalPeriodStart) >= Date.parse(providerSubscription.renewalPeriodEnd)
-    || Date.parse(providerSubscription.nextPaymentDate) - Date.parse(providerSubscription.renewalPeriodEnd) !== 1000) {
+    || (input.reviewedBoundary && Date.parse(providerSubscription.nextPaymentDate) - Date.parse(providerSubscription.renewalPeriodEnd) !== 1000)
+    || (settledBoundary && Date.parse(providerSubscription.nextPaymentDate) < Date.parse(settledBoundary))) {
     return review("provider_period_invalid");
   }
 
   const invoice = snapshot.providerInvoice;
   if (!invoice?.valid || invoice.state !== "paid"
     || !invoice.invoiceCode || !invoice.transactionReference
-    || !isIsoDate(invoice.periodStart) || !isIsoDate(invoice.periodEnd)) {
+    || !settledBoundary || !isIsoDate(invoice.periodStart) || !isIsoDate(invoice.periodEnd)) {
     return review("provider_invoice_invalid");
   }
   if (invoice.transactionReference !== payment.reference
@@ -535,8 +550,8 @@ export function classifyLegacyRenewalSettlement(
       || !sameInstant(compensation.previousEntitlementExpiresAt, providerSubscription.renewalPeriodStart)
       || !sameInstant(compensation.grantedPeriodStart, providerSubscription.renewalPeriodStart)
       || !sameInstant(compensation.grantedPeriodEnd, providerSubscription.renewalPeriodEnd)
-      || !sameInstant(compensation.resultingNextBillingDate, providerSubscription.nextPaymentDate)
-      || !sameInstant(compensation.resultingEntitlementExpiresAt, providerSubscription.nextPaymentDate)) {
+      || !sameInstant(compensation.resultingNextBillingDate, settledBoundary)
+      || !sameInstant(compensation.resultingEntitlementExpiresAt, settledBoundary)) {
       return review("compensation_interval_mismatch");
     }
     if (!sameInstant(subscription.nextBillingDate, compensation.resultingNextBillingDate)

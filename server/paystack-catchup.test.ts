@@ -22,6 +22,7 @@ function fixture() {
   const repository = {
     load:vi.fn(async () => ({ ...local })), attempt:vi.fn(async () => saved),
     claim:vi.fn(async (intent:CatchupIntent) => { if(saved) return false; saved=intent; return true; }),
+    withChargeLock: async (_intent: CatchupIntent, charge: () => Promise<void>) => charge(),
     settle:vi.fn(async () => true),
   };
   const provider = {
@@ -31,7 +32,7 @@ function fixture() {
   };
   const service = createCatchupService(repository,provider,"signing-key",() => clock);
   return {local,subscription,payment,repository,provider,service,
-    advance:() => {clock+=6*60_000;}, setVerification:(value:any) => {verification=value;} };
+    setTime:(value:number) => { clock=value; }, advance:() => {clock+=6*60_000;}, setVerification:(value:any) => {verification=value;} };
 }
 
 describe("guarded Paystack renewal catch-up", () => {
@@ -99,6 +100,16 @@ describe("guarded Paystack renewal catch-up", () => {
     f.subscription.authorization.authorization_code="AUTH_changed";
     await expect(f.service.execute(input,preview.confirmationToken,true,1)).rejects.toThrow("preview_changed");
     expect(f.repository.claim).not.toHaveBeenCalled();
+    expect(f.provider.charge).not.toHaveBeenCalled();
+  });
+  it("refuses a fresh charge when the remaining period cannot cover the request", async () => {
+    const f = fixture();
+    const preview = await f.service.preview(input);
+    f.repository.claim.mockImplementationOnce(async () => {
+      f.setTime(Date.parse(preview.periodEnd) - 14999);
+      return true;
+    });
+    await expect(f.service.execute(input,preview.confirmationToken,true,1)).rejects.toThrow("billing_period_expiring");
     expect(f.provider.charge).not.toHaveBeenCalled();
   });
   it("a concurrent losing claim cannot charge",async()=>{

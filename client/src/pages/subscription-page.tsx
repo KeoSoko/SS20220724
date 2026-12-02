@@ -704,9 +704,7 @@ export function SubscriptionPage() {
                     )}
                     {!cancellationPending && !cancellationNeedsReview && !cancellationConfirmed && (
                       <PaystackCardManagement
-                        state={statusData?.cardManagementState === "hidden" ? "hidden"
-                          : statusError && statusData?.cardManagementState ? "unavailable"
-                          : statusData?.cardManagementState ?? "hidden"}
+                        state={statusError ? "unavailable" : statusData?.cardManagementState ?? (statusFetching ? "pending" : "unavailable")}
                         busy={managePaymentMethodMutation.isPending}
                         fetching={statusFetching}
                         refresh={refreshCardManagementStatus}

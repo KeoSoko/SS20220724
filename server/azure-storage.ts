@@ -87,7 +87,10 @@ export class AzureBlobStorage {
     });
     const resolveLink = async (): Promise<ReceiptImageLinkResult> => {
       try {
+        // HTTP emulators may store blobs, but cannot issue private receipt links.
+        if (new URL(this.containerClient.url).protocol !== "https:") return { status: "configuration_unavailable" };
         const client = this.containerClient.getBlockBlobClient(blobName);
+        if (new URL(client.url).protocol !== "https:") return { status: "configuration_unavailable" };
         const properties = await client.getProperties({ abortSignal: controller.signal });
         const inspection = classifyAzureBlobProperties(properties);
         if (inspection.status !== "available") return { status: inspection.status };

@@ -194,7 +194,7 @@ function pendingIdentityHarness(initialPurchase = false) {
   let newIdentity: any = null;
   let identityReads = 0;
   const pending = {
-    id: 9, processed: false,
+    id: 9, processed: false, eventType: initialPurchase ? "paystack_initial_identity_pending" : "paystack_upgrade_identity_pending",
     eventData: {
       transactionReference: "ss_srv_paid_upgrade",
       ...(initialPurchase ? {} : {
@@ -401,6 +401,30 @@ describe("checkout settlement before subscription.create", () => {
     expect(h.record).not.toHaveBeenCalled();
     expect(h.retire).not.toHaveBeenCalled();
     expect(h.pending.processed).toBe(false);
+  });
+
+  it("promotes a verified same-plan replacement with consistent duplicate invoice copies", async () => {
+    const h = pendingIdentityHarness();
+    h.pending.eventType = "paystack_replacement_identity_pending";
+    h.pending.eventData.previousIdentity!.planCode = h.checkout.paystackPlanCode;
+    h.inspection.candidates.push({ subscriptionCode: "SUB_old" });
+    h.candidate.providerData.invoices_history = [{ ...h.candidate.providerData.most_recent_invoice }];
+    h.record.mockRestore();
+    await h.service.recordPaystackSubscriptionIdentity(7, h.candidate.providerData);
+    await h.service.completePendingPaystackUpgradeIdentity(7);
+    expect(h.getNewIdentity()?.status).toBe("active");
+    expect(h.pending.processed).toBe(true);
+    expect(h.retire).not.toHaveBeenCalled();
+  });
+
+  it("rejects a conflicting invoice copy even if its transaction no longer matches", async () => {
+    const h = pendingIdentityHarness();
+    h.candidate.providerData.invoices_history = [{
+      ...h.candidate.providerData.most_recent_invoice, transaction: { id: 9876 },
+    }];
+    await h.service.completePendingPaystackUpgradeIdentity(7);
+    expect(h.pending.processed).toBe(false);
+    expect(h.record).not.toHaveBeenCalled();
   });
 
   it("accepts an exact subscription identity returned on later payment verification", async () => {

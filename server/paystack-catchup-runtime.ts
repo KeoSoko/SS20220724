@@ -1,7 +1,7 @@
 import { pool } from "./db";
 import { resolveBillingOwner } from "./billing-owner";
 import { requirePaystackBillingSchema } from "./paystack-billing-schema";
-import { createCatchupService, sameCatchupState, type CatchupInput, type CatchupIntent, type CatchupLocal, type CatchupProvider } from "./paystack-catchup";
+import { PAYSTACK_REQUEST_TIMEOUT_MS, createCatchupService, sameCatchupState, type CatchupInput, type CatchupIntent, type CatchupLocal, type CatchupProvider } from "./paystack-catchup";
 import { getPaystackSecretKey } from "./paystack-credential";
 
 const attemptType = "admin_paystack_catchup_attempt";
@@ -59,7 +59,7 @@ function providerWithStoredCredential(): { provider: CatchupProvider; signingKey
   const request = async (path: string, body?: Record<string, unknown>) => {
     const response = await fetch(`https://api.paystack.co${path}`, {
       method: body ? "POST" : "GET", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(15_000),
+      ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(PAYSTACK_REQUEST_TIMEOUT_MS),
     });
     const data = await response.json().catch(() => null);
     return { response, data };
@@ -125,6 +125,14 @@ export async function catchupRuntime(input: CatchupInput) {
         await client.query("INSERT INTO billing_events(user_id,event_type,event_data,processed) VALUES($1,$2,$3,false)",
           [intent.userId, attemptType, JSON.stringify({ reference: intent.reference, intent, adminId })]);
         return true;
+      });
+    },
+    async withChargeLock(intent, charge) {
+      // Cancellation commits under this same owner lock. A prior cancellation
+      // vetoes the charge; a later one waits only for the bounded request.
+      await ownerTransaction(intent.userId, async client => {
+        if ((await readLocal(client, input)).blocked) throw new Error("charge_blocked_after_claim");
+        await charge();
       });
     },
     async settle(intent: CatchupIntent, payment, adminId) {

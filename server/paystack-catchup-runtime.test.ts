@@ -2,13 +2,13 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({ events:[] as any[], payments:[] as any[], operations:[] as string[], providerPayment:null as any,
   verifyResponse:null as null | {status:number;data:any}, verifyThrows:false,
-  nextDate:"2026-09-15T10:00:00.000Z", status:"paused" }));
+  cancelAfterClaim:false, nextDate:"2026-09-15T10:00:00.000Z", status:"paused" }));
 const query = vi.hoisted(() => vi.fn(async (sql:string, values:any[] = []) => {
   state.operations.push(sql);
   if (sql.includes("SELECT s.*")) return {rows:[{id:354,user_id:385,plan_id:2,status:state.status,
     next_billing_date:new Date(state.nextDate),paystack_customer_code:"CUS_owner",subscription_code:"SUB_owner",
     customer_code:"CUS_owner",plan_code:"PLN_monthly",paystack_plan_code:"PLN_monthly",price:4900,currency:"ZAR",
-    billing_period:"monthly",is_active:true,identity_count:1,pending_checkout:false,cancellation:false,
+    billing_period:"monthly",is_active:true,identity_count:1,pending_checkout:false,cancellation:state.cancelAfterClaim && state.events.length > 0,
     period_payment:state.payments.length>0,subscription_expires_at:null}]};
   if(sql.includes("FROM payment_transactions")) return {rows:state.payments};
   if(sql.includes("FROM billing_events")) return {rows:state.events};
@@ -34,7 +34,7 @@ const env={...process.env};
 
 beforeEach(()=>{
   vi.useFakeTimers();vi.setSystemTime(new Date("2026-09-17T12:00:00Z"));
-  state.events=[];state.payments=[];state.operations=[];state.providerPayment=null;
+  state.cancelAfterClaim=false;state.events=[];state.payments=[];state.operations=[];state.providerPayment=null;
   state.verifyResponse=null;state.verifyThrows=false;
   state.nextDate="2026-09-15T10:00:00.000Z";state.status="paused";
   process.env.PAYSTACK_ADMIN_CATCHUP_ENABLED="true";process.env.PAYSTACK_ADMIN_CATCHUP_USER_IDS="385";
@@ -74,6 +74,12 @@ describe("catch-up production adapter (mocked provider/database)",()=>{
     await expect(service.execute(input,replay.confirmationToken,true,1)).resolves.toMatchObject({outcome:"payment_and_access_applied"});
     expect(state.payments).toHaveLength(1);
     expect(state.operations.filter(value=>value.includes("FETCH POST"))).toHaveLength(1);
+  });
+  it("a cancellation committed between claim and dispatch prevents the charge",async()=>{
+    state.cancelAfterClaim=true;
+    const service=await catchupRuntime(input);const preview=await service.preview(input);
+    await expect(service.execute(input,preview.confirmationToken,true,1)).rejects.toThrow("charge_blocked_after_claim");
+    expect(state.operations.some(value=>value.includes("FETCH POST"))).toBe(false);
   });
   it("does not contact Paystack if the feature gate or owner allowlist is absent",async()=>{
     delete process.env.PAYSTACK_ADMIN_CATCHUP_ENABLED;

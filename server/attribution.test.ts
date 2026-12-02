@@ -57,3 +57,30 @@ describe("attribution input boundary", () => {
     expect(sql).not.toContain("$3 - INTERVAL");
   });
 });
+it.skipIf(!process.env.ATTRIBUTION_TEST_DATABASE_URL)("executes session and attachment boundaries in PostgreSQL", async () => {
+  const { Client } = await import("pg");
+  const client = new Client({ connectionString: process.env.ATTRIBUTION_TEST_DATABASE_URL });
+  await client.connect();
+  try {
+    await client.query(`CREATE TEMP TABLE attribution_visitors (
+      visitor_id uuid PRIMARY KEY, first_touch jsonb, latest_touch jsonb, first_seen_at timestamptz,
+      latest_seen_at timestamptz, session_started_at timestamptz, user_id integer)`);
+    vi.mocked(pool.query).mockImplementation(client.query.bind(client));
+    const visitor = "8b9c0d1e-1234-4abc-8def-123456789abc";
+    const touch = { channel: "attributed" as const };
+    const start = Date.UTC(2026, 0, 1);
+    await recordAttributionVisit(visitor, touch, new Date(start));
+    for (const elapsed of [1799999, 1800000]) {
+      await recordAttributionVisit(visitor, { ...touch, utm_source: "second" }, new Date(start + elapsed));
+      const { rows: [row] } = await client.query("SELECT * FROM attribution_visitors");
+      expect(row.session_started_at.getTime()).toBe(elapsed < 1800000 ? start : start + elapsed);
+      expect(row.latest_touch.utm_source).toBe(elapsed < 1800000 ? undefined : "second");
+    }
+    const expires = start + 90 * 86400000;
+    expect(await attachAttributionVisitor(visitor, 7, new Date(expires + 1))).toBe(false);
+    expect(await attachAttributionVisitor(visitor, 7, new Date(expires))).toBe(true);
+  } finally {
+    vi.mocked(pool.query).mockReset();
+    await client.end();
+  }
+});

@@ -220,7 +220,12 @@ describe("legacy renewal settlement classifier", () => {
       },
     });
     expect(Date.parse(nextPaymentDate) - Date.parse(periodEnd)).toBe(1000);
-    for (const invalid of [null, periodEnd, "2026-09-27T17:03:58.679Z"]) {
+    state.providerSubscription!.nextPaymentDate = "2026-10-27T17:03:57.679Z";
+    expect(classifyLegacyRenewalSettlement(input, state)).toMatchObject({
+      outcome: "payment_and_entitlement_applied",
+      preview: { invoicePeriodEnd: periodEnd, nextPaymentDate, proposed: { nextBillingDate: nextPaymentDate } },
+    });
+    for (const invalid of [null, periodEnd]) {
       state.providerSubscription!.nextPaymentDate = invalid;
       expect(classifyLegacyRenewalSettlement(input, state)).toMatchObject({
         outcome: "manual_review_required",

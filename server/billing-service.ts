@@ -37,6 +37,7 @@ import {
   extractPaystackAuthorizationEvidence,
   extractPaystackSubscriptionCode,
   getPaystackInvoices,
+  extractPaystackInvoiceCode,
   extractPaystackTransactionReference,
   isPaystackInvoicePaid,
   getMostRecentPaystackInvoice,
@@ -3469,7 +3470,7 @@ export class BillingService {
     await this.requirePaystackBillingSchema();
     const [pending] = await db.select().from(billingEvents).where(and(
       eq(billingEvents.userId, userId),
-      inArray(billingEvents.eventType, ["paystack_upgrade_identity_pending", "paystack_initial_identity_pending"]),
+      inArray(billingEvents.eventType, ["paystack_replacement_identity_pending", "paystack_upgrade_identity_pending", "paystack_initial_identity_pending"]),
       eq(billingEvents.processed, false),
     )).orderBy(desc(billingEvents.createdAt)).limit(1);
     if (!pending) return;
@@ -3478,8 +3479,15 @@ export class BillingService {
       previousIdentity?: { userId: number; subscriptionCode: string; customerCode: string; planCode: string };
     };
     const inspection = await this.loadPaystackSubscriptionCandidates(userId);
-    if (!inspection.available || inspection.candidates.length !== 1) return;
-    const candidate = inspection.candidates[0];
+    if (!inspection.available) return;
+    const samePlanReplacement = pending.eventType === "paystack_replacement_identity_pending";
+    // The retired identity can still be present in Paystack's same-plan listing.
+    const candidates = samePlanReplacement
+      ? inspection.candidates.filter(c => c.subscriptionCode !== data.previousIdentity?.subscriptionCode)
+      : inspection.candidates;
+    if (candidates.length !== 1 || (samePlanReplacement && (!data.previousIdentity
+      || data.previousIdentity.planCode !== inspection.expectedPlanCode))) return;
+    const candidate = candidates[0];
     const createdAt = parsePaystackDate(candidate.providerData?.created_at ?? candidate.providerData?.createdAt ?? candidate.providerData?.created);
     const evidence = extractPaystackAuthorizationEvidence(candidate.providerData, new Date(), {
       authorizationBoundToSubscription: true,
@@ -3502,7 +3510,7 @@ export class BillingService {
       || extractPaystackPlanCode(payment) !== inspection.expectedPlanCode) return;
     const paymentSubscriptionCode = extractPaystackSubscriptionCode(payment);
     const paymentId = payment?.id == null ? null : String(payment.id);
-    const linkedInvoices = getPaystackInvoices(candidate.providerData).filter((invoice) => {
+    const invoices = getPaystackInvoices(candidate.providerData).map((invoice) => {
       const reference = extractPaystackTransactionReference(invoice);
       const rawId = invoice?.transaction?.id
         ?? (["number", "string"].includes(typeof invoice?.transaction) ? invoice.transaction : null);
@@ -3510,17 +3518,25 @@ export class BillingService {
       const code = extractPaystackSubscriptionCode(invoice);
       const customer = extractPaystackCustomerCode(invoice);
       const plan = extractPaystackPlanCode(invoice);
-      return isPaystackInvoicePaid(invoice)
-        && ((reference === data.transactionReference) || (!!paymentId && transactionId === paymentId))
-        && (!reference || reference === data.transactionReference)
-        && (!transactionId || transactionId === paymentId)
-        && (!code || code === candidate.subscriptionCode)
-        && (!customer || customer === inspection.customerCode)
-        && (!plan || plan === inspection.expectedPlanCode);
+      return { invoiceCode: extractPaystackInvoiceCode(invoice), reference, transactionId, code, customer, plan,
+        paid: isPaystackInvoicePaid(invoice), amount: invoice?.amount ?? null, currency: invoice?.currency ?? null,
+        periodStart: invoice?.period_start ?? invoice?.periodStart ?? null,
+        periodEnd: invoice?.period_end ?? invoice?.periodEnd ?? null };
     });
-    if (paymentSubscriptionCode
-      ? paymentSubscriptionCode !== candidate.subscriptionCode
-      : linkedInvoices.length !== 1) return;
+    if (paymentSubscriptionCode) {
+      if (paymentSubscriptionCode !== candidate.subscriptionCode) return;
+    } else {
+      const linked = invoices.filter(i => i.reference === data.transactionReference || (paymentId && i.transactionId === paymentId));
+      const first = linked[0];
+      if (!first?.invoiceCode || !first.paid
+        || (first.reference && first.reference !== data.transactionReference)
+        || (first.transactionId && first.transactionId !== paymentId)
+        || (first.code && first.code !== candidate.subscriptionCode)
+        || (first.customer && first.customer !== inspection.customerCode)
+        || (first.plan && first.plan !== inspection.expectedPlanCode)
+        || linked.some(i => i.invoiceCode !== first.invoiceCode)
+        || invoices.some(i => i.invoiceCode === first.invoiceCode && JSON.stringify(i) !== JSON.stringify(first))) return;
+    }
 
     const identity = await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(${userId}, 36)`);
@@ -3549,7 +3565,7 @@ export class BillingService {
         subscriptionCode: candidate.subscriptionCode,
         customerCode: inspection.customerCode,
         planCode: checkout.paystackPlanCode,
-      }) : null;
+      }, samePlanReplacement) : null;
       if (data.previousIdentity && !review) return null;
       const recorded = await this.recordPaystackSubscriptionIdentityInTransaction(tx, userId, candidate.providerData, {
         allowNewActive: true,
@@ -3557,7 +3573,8 @@ export class BillingService {
         expectedCustomerCode: inspection.customerCode,
         expectedPlanCode: checkout.paystackPlanCode,
         authorizationBoundToSubscription: true,
-        auditSource: data.previousIdentity ? "paid_upgrade_identity_completion" : "paid_initial_identity_completion",
+        auditSource: samePlanReplacement ? "paid_replacement_identity_completion"
+          : data.previousIdentity ? "paid_upgrade_identity_completion" : "paid_initial_identity_completion",
         promoteExistingUnresolved: true,
       });
       if (recorded.status !== "active") return null;
@@ -3570,7 +3587,7 @@ export class BillingService {
       await tx.update(billingEvents).set({ processed: true }).where(eq(billingEvents.id, pending.id));
       return recorded;
     });
-    if (identity && data.previousIdentity) {
+    if (identity && data.previousIdentity && !samePlanReplacement) {
       await this.retireVerifiedSupersededSubscription(userId, identity.subscriptionCode);
     }
   }
@@ -4848,10 +4865,11 @@ export class BillingService {
                 eq(paystackSubscriptionIdentities.userId, userId),
                 eq(paystackSubscriptionIdentities.status, "active"),
               )).limit(1);
-            if (previousIdentity && previousIdentity.planCode !== plan.paystackPlanCode) {
+            if (previousIdentity) {
               await tx.insert(billingEvents).values({
                 userId,
-                eventType: "paystack_upgrade_identity_pending",
+                eventType: previousIdentity.planCode === plan.paystackPlanCode
+                  ? "paystack_replacement_identity_pending" : "paystack_upgrade_identity_pending",
                 eventData: {
                   transactionReference,
                   previousIdentity: {
@@ -4863,7 +4881,7 @@ export class BillingService {
                 },
                 processed: false,
               });
-            } else if (!previousIdentity) {
+            } else {
               // Preserve the settled reference even for the first subscriber.
               // A later signed event can complete only an exactly payment-linked
               // provider relationship, never a customer/plan/time guess.
@@ -5569,7 +5587,7 @@ export class BillingService {
         // payment. Only its durable pending evidence permits bounded waiting.
         const [pending] = await db.select().from(billingEvents).where(and(
           eq(billingEvents.userId, userId),
-          inArray(billingEvents.eventType, ["paystack_initial_identity_pending", "paystack_upgrade_identity_pending"]),
+          inArray(billingEvents.eventType, ["paystack_initial_identity_pending", "paystack_upgrade_identity_pending", "paystack_replacement_identity_pending"]),
           eq(billingEvents.processed, false),
           sql`${billingEvents.eventData}->>'transactionReference' = ${subscription.paystackReference}`,
         )).limit(1);

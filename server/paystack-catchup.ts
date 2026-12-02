@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
 
+export const PAYSTACK_REQUEST_TIMEOUT_MS = 15_000;
+
 export interface CatchupInput { userId: number; subscriptionId: number; invoiceCode: string }
 export interface CatchupLocal {
   userId: number; subscriptionId: number; customerCode: string; subscriptionCode: string;
@@ -17,6 +19,7 @@ export interface CatchupRepository {
   // Must commit this claim BEFORE contacting the charge API. Concurrent claims
   // and all claims for the same owner are serialized with the billing lock.
   claim(intent: CatchupIntent, adminId: number): Promise<boolean>;
+  withChargeLock(intent: CatchupIntent, charge: () => Promise<void>): Promise<void>;
   settle(intent: CatchupIntent, payment: any, adminId: number): Promise<boolean>;
 }
 export interface CatchupProvider {
@@ -156,13 +159,20 @@ export function createCatchupService(
       }
       const fresh = await assess(input);
       requireGuard(sameCatchupState(fresh.intent, approved), "preview_changed");
+      const requireChargeWindow = () => requireGuard(
+        Date.parse(approved.periodEnd) > now() + PAYSTACK_REQUEST_TIMEOUT_MS, "billing_period_expiring",
+      );
+      requireChargeWindow();
       if (!await repository.claim(fresh.intent, adminId)) return { outcome: "attempt_already_claimed", reference: approved.reference };
-      try {
-        await provider.charge({ email: fresh.email, amount: approved.amount, currency: approved.currency,
-          authorization_code: fresh.authorizationCode, reference: approved.reference,
-          metadata: { catchupInvoice: approved.invoiceCode, catchupSubscription: approved.subscriptionCode,
-            catchupUser: approved.userId } }); // Intentionally NO plan parameter.
-      } catch { /* Ambiguous/failed charge: verify, never retry. */ }
+      await repository.withChargeLock(fresh.intent, async () => {
+        requireChargeWindow();
+        try {
+          await provider.charge({ email: fresh.email, amount: approved.amount, currency: approved.currency,
+            authorization_code: fresh.authorizationCode, reference: approved.reference,
+            metadata: { catchupInvoice: approved.invoiceCode, catchupSubscription: approved.subscriptionCode,
+              catchupUser: approved.userId } }); // Intentionally NO plan parameter.
+        } catch { /* Ambiguous/failed charge: verify, never retry. */ }
+      });
       return reconcile(approved, adminId);
     },
   };

@@ -1,16 +1,25 @@
 import express, { type Request, type RequestHandler } from "express";
 
-export const uploadEndpointsWithLargeBodies = new Set([
+const uploadEndpointsWithLargeBodies = new Set([
   '/api/profile/picture',
   '/api/receipts',
   '/api/receipts/scan',
   '/api/business-profile/logo',
 ]);
 
+export function normalizeApiPath(path: string): string {
+  return path.toLowerCase().replace(/\/$/, '');
+}
+
+// Callers use the same normalized path for size limits and rate limits.
+export function hasLargeUploadBody(method: string, normalizedPath: string): boolean {
+  return uploadEndpointsWithLargeBodies.has(normalizedPath)
+    || (method === 'POST' && /^\/api\/receipts\/\d+\/attach-image$/.test(normalizedPath));
+}
+
 export function createRequestBodyParser(defaultLimit: string, uploadLimit: string): RequestHandler {
   return (req, res, next) => {
-    const isAttachment = req.method === 'POST' && /^\/api\/receipts\/\d+\/attach-image\/?$/i.test(req.path);
-    const limit = uploadEndpointsWithLargeBodies.has(req.path) || isAttachment ? uploadLimit : defaultLimit;
+    const limit = hasLargeUploadBody(req.method, normalizeApiPath(req.path)) ? uploadLimit : defaultLimit;
 
     express.json({
       limit,

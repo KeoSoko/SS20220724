@@ -1,6 +1,5 @@
 import express, { type Request, Response, NextFunction } from "express";
 import path from "path";
-import rateLimit from "express-rate-limit";
 import { registerRoutes, startDeferredPaystackWebhookReplayWorker } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
 import { azureStorage } from "./azure-storage";
@@ -13,7 +12,8 @@ import { initializeDatabase } from "./db";
 import { startBackgroundExportWorker } from "./background-export-service";
 import { startAccountBlobCleanupWorker } from "./account-blob-cleanup-worker";
 import { startLifecycleEmailWorker } from "./lifecycle-email-scheduler";
-import { createRequestBodyParser, uploadEndpointsWithLargeBodies } from "./request-body-parser";
+import { createRequestBodyParser } from "./request-body-parser";
+import { createApiRateLimiter } from "./api-rate-limit";
 
 const app = express();
 
@@ -41,47 +41,6 @@ const UPLOAD_RATE_LIMIT_MAX = parseEnvInt(process.env.RATE_LIMIT_UPLOAD_MAX, isP
 const SEARCH_RATE_LIMIT_MAX = parseEnvInt(process.env.RATE_LIMIT_SEARCH_MAX, isProduction ? 120 : 500);
 const GENERAL_RATE_LIMIT_MAX = parseEnvInt(process.env.RATE_LIMIT_GENERAL_MAX, isProduction ? 400 : 2000);
 
-const authEndpoints = new Set([
-  '/api/login',
-  '/api/register',
-  '/api/logout',
-  '/api/forgot-password',
-  '/api/reset-password',
-  '/api/verify-email',
-  '/api/resend-verification',
-  '/api/token',
-  '/api/invalidate-tokens',
-]);
-
-const uploadRateLimitEndpoints = new Set([
-  ...Array.from(uploadEndpointsWithLargeBodies),
-  '/api/webhooks/inbound-email',
-]);
-
-const searchPathPrefixes = [
-  '/api/search',
-  '/api/smart-search',
-  '/api/receipts/search',
-  '/api/receipts/smart-search',
-  '/api/tax/ask',
-  '/api/tax-assistant',
-];
-
-const hasSearchPrefix = (pathName: string): boolean => searchPathPrefixes.some((prefix) => pathName.startsWith(prefix));
-
-const createCategoryLimiter = (max: number, message: string) => rateLimit({
-  windowMs: RATE_LIMIT_WINDOW_MS,
-  max,
-  message,
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
-const authLimiter = createCategoryLimiter(AUTH_RATE_LIMIT_MAX, 'Too many authentication requests, please try again later.');
-const uploadLimiter = createCategoryLimiter(UPLOAD_RATE_LIMIT_MAX, 'Too many upload requests, please try again later.');
-const searchLimiter = createCategoryLimiter(SEARCH_RATE_LIMIT_MAX, 'Too many search requests, please try again later.');
-const generalLimiter = createCategoryLimiter(GENERAL_RATE_LIMIT_MAX, 'Too many requests from this IP, please try again later.');
-
 app.use((req, res, next) => {
   req.setTimeout(REQUEST_TIMEOUT_MS);
   res.setTimeout(REQUEST_TIMEOUT_MS);
@@ -108,25 +67,13 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use((req, res, next) => {
-  if (!req.path.startsWith('/api')) {
-    return next();
-  }
-
-  if (authEndpoints.has(req.path)) {
-    return authLimiter(req, res, next);
-  }
-
-  if (uploadRateLimitEndpoints.has(req.path)) {
-    return uploadLimiter(req, res, next);
-  }
-
-  if (hasSearchPrefix(req.path)) {
-    return searchLimiter(req, res, next);
-  }
-
-  return generalLimiter(req, res, next);
-});
+app.use(createApiRateLimiter({
+  windowMs: RATE_LIMIT_WINDOW_MS,
+  auth: AUTH_RATE_LIMIT_MAX,
+  upload: UPLOAD_RATE_LIMIT_MAX,
+  search: SEARCH_RATE_LIMIT_MAX,
+  general: GENERAL_RATE_LIMIT_MAX,
+}));
 
 // Security: CORS configuration
 app.use((req, res, next) => {

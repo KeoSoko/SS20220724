@@ -16,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { readLocalReceiptImage } from "@/lib/local-receipt-image";
 import { exportToPDF } from "@/lib/export-individual";
 import { optimizeImage } from "@/utils/image-optimization";
 import { 
@@ -128,7 +129,7 @@ export default function ReceiptDetail() {
   const [isAddingNewLabel, setIsAddingNewLabel] = useState(false);
   const [newLabelInput, setNewLabelInput] = useState("");
   const [editedNotes, setEditedNotes] = useState("");
-  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [storedImage, setImageUrl] = useState<string | null>(null);
   const [isRefreshingImage, setIsRefreshingImage] = useState(false);
   const [lastRefreshTime, setLastRefreshTime] = useState<number>(0);
   const [imageErrorCount, setImageErrorCount] = useState<number>(0);
@@ -159,7 +160,7 @@ export default function ReceiptDetail() {
         imageData: optimized.dataUrl,
       });
       const attachData = await attachRes.json();
-      setImageUrl(attachData.imageUrl || optimized.dataUrl);
+      setImageUrl(attachData.imageUrl?.startsWith("/uploads/receipts/") ? optimized.dataUrl : attachData.imageUrl || optimized.dataUrl);
       queryClient.invalidateQueries({ queryKey: [`/api/receipts/${id}`] });
       toast({ title: "Image updated", description: "Receipt image has been saved." });
     } catch (error) {
@@ -229,10 +230,33 @@ export default function ReceiptDetail() {
     }
   }, [error, toast]);
 
+  const localReceipt = receipt?.blobUrl?.startsWith("/uploads/receipts/") && !receipt.imageData ? receipt : undefined;
+  const [localImage, setLocalImage] = useState<{ receipt: Receipt; url: string; pdf: boolean }>();
+  const resolvedLocalImage = localImage && localImage.receipt === localReceipt ? localImage : undefined;
+  const imageUrl = localReceipt ? resolvedLocalImage?.url : storedImage;
+  const isPdfImage = resolvedLocalImage?.pdf || imageUrl?.includes(".pdf") || imageUrl?.includes("application/pdf");
+
+  useEffect(() => {
+    if (!localReceipt) return;
+    let active = true;
+    let url: string | undefined;
+    readLocalReceiptImage(localReceipt.id).then(blob => {
+      if (!active) return;
+      url = URL.createObjectURL(blob);
+      setLocalImage({ receipt: localReceipt, url, pdf: blob.type === "application/pdf" });
+    }).catch(() => {
+      if (active) toast({ title: "Receipt image is unavailable", variant: "destructive" });
+    });
+    return () => {
+      active = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [localReceipt, toast]);
+
   // Handle receipt data when it loads
   useEffect(() => {
     if (receipt) {
-      console.log(`Receipt data loaded:`, { blobUrl: receipt.blobUrl, imageData: receipt.imageData, blobName: receipt.blobName });
+
       
       // Initialize form with current values
       setEditedStoreName(receipt.storeName);
@@ -591,7 +615,7 @@ export default function ReceiptDetail() {
                     setEditedNotes(receipt.notes || "");
                     
                     // Auto-refresh image URL when entering edit mode
-                    if (receipt.blobName) {
+                    if (receipt.blobName && !localReceipt) {
                       try {
                         setIsRefreshingImage(true);
                         const res = await apiRequest("GET", `/api/receipts/${id}/refresh-image-url`);
@@ -1093,7 +1117,7 @@ export default function ReceiptDetail() {
                   Download Original Email
                 </Button>
               )}
-              {imageUrl && (imageUrl.includes('.pdf') || imageUrl.includes('application/pdf')) && (
+              {imageUrl && isPdfImage && (
                 <a
                   href={imageUrl}
                   target="_blank"
@@ -1105,7 +1129,7 @@ export default function ReceiptDetail() {
                   </Button>
                 </a>
               )}
-              {!emailHtmlContent && receipt.blobName && !receipt.imageData && (
+              {!emailHtmlContent && receipt.blobName && !receipt.imageData && !localReceipt && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -1150,7 +1174,7 @@ export default function ReceiptDetail() {
                 <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
                 <span className="ml-2 text-muted-foreground">Loading image...</span>
               </div>
-            ) : imageUrl && (imageUrl.includes('.pdf') || imageUrl.includes('application/pdf')) ? (
+            ) : imageUrl && isPdfImage ? (
               <div className="w-full flex flex-col items-center">
                 <a
                   href={imageUrl}
@@ -1180,7 +1204,7 @@ export default function ReceiptDetail() {
                   </div>
                 </div>
               </div>
-            ) : imageErrorCount >= 3 && receipt?.blobName && !receipt?.imageData ? (
+            ) : imageErrorCount >= 3 && receipt?.blobName && !receipt?.imageData && !localReceipt ? (
               <div className="flex flex-col items-center justify-center h-[400px] w-full bg-gray-50 border-2 border-dashed border-gray-300 rounded-none">
                 <FileText className="h-12 w-12 text-gray-400 mb-4" />
                 <p className="text-gray-600 text-center max-w-md">
@@ -1203,7 +1227,7 @@ export default function ReceiptDetail() {
                   
                   setImageErrorCount(prev => prev + 1);
                   
-                  if (now - lastRefreshTime > 10000 && imageErrorCount < 3 && receipt?.blobName && !isRefreshingImage) {
+                  if (now - lastRefreshTime > 10000 && imageErrorCount < 3 && receipt?.blobName && !localReceipt && !isRefreshingImage) {
                     console.log(`Image failed to load, attempting refresh... (attempt ${imageErrorCount + 1}/3)`);
                     try {
                       setIsRefreshingImage(true);

@@ -126,8 +126,11 @@ app.get('/.well-known/assetlinks.json', (req, res) => {
 // Serve static files from attached_assets directory
 app.use('/attached_assets', express.static('attached_assets'));
 
-// Serve uploaded files (receipts and profiles)
-app.use('/uploads', express.static('uploads'));
+// Profile photos retain their existing URLs. Receipts are served by an authenticated API route.
+app.use('/uploads/profiles', express.static('uploads/profiles'));
+app.use('/uploads/receipts', (_req, res) => {
+  res.set('Cache-Control', 'private, no-store').sendStatus(404);
+});
 
 // Serve sw.js and clear-cache.html BEFORE static middleware to ensure no-cache headers
 app.get('/sw.js', (req, res) => {

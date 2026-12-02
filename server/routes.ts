@@ -1,3 +1,4 @@
+import { createLocalReceiptImageHandler } from "./local-receipt-image";
 import type { Express, Request, Response, NextFunction } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
@@ -3245,6 +3246,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(500).json({ error: "Failed to refresh image URL" });
     }
   });
+
+  app.post("/api/receipts/:id/local-image",
+    requireWorkspaceRole("owner", "editor", "viewer"),
+    createLocalReceiptImageHandler(
+      req => isAuthenticated(req) ? getUserId(req) : undefined,
+      id => storage.getReceipt(id),
+    ),
+  );
 
   // Proxy endpoint to fetch image data (bypasses CORS for PDF export)
   app.get("/api/receipts/:id/image-data", requireWorkspaceRole("owner", "editor", "viewer"), async (req, res) => {

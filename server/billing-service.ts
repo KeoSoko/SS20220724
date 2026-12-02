@@ -1,7 +1,7 @@
 import { storage } from "./storage";
 import { resolveBillingOwner } from "./billing-owner";
 import { isDefinitivePaystackNonPaymentStatus } from "./paystack-checkout-status";
-import { isCatchupReference } from "./paystack-catchup";
+import { CatchupWorkflowConflict, isCatchupReference } from "./paystack-catchup";
 import {
   SubscriptionPlan,
   UserSubscription,
@@ -263,6 +263,7 @@ export type PaystackSubscriptionResolutionResult =
     };
 
 export type PaystackCheckoutAttemptResult =
+  | { outcome: "checkout_blocked"; reason: "operator_collection_hold" }
   | { outcome: "created" | "reused"; attempt: PaystackCheckoutAttempt }
   | {
       outcome: "checkout_blocked";
@@ -460,14 +461,22 @@ export class BillingService {
         && identity.customerCode === subscription?.paystackCustomerCode
         && identity.planCode === plan?.paystackPlanCode
       );
-      const safe = identities.length === 1 && exact.length === 1;
+      // The dispatch transition uses this same owner lock. Retire any claim
+      // that has not dispatched; older attempts lack a state and may be in flight.
+      await tx.execute(sql`UPDATE billing_events SET processed=true, event_data=event_data ||
+        jsonb_build_object('dispatchState','unsent','reason','cancellation','resolvedBy',${requestedByUserId}::int)
+        WHERE user_id=${userId} AND event_type='admin_paystack_catchup_attempt'
+        AND processed=false AND event_data->>'dispatchState'='claimed'`);
+      const inFlight = await tx.execute(sql`SELECT id FROM billing_events WHERE user_id=${userId}
+        AND event_type='admin_paystack_catchup_attempt' AND processed=false LIMIT 1`);
+      const safe = !inFlight.rows.length && identities.length === 1 && exact.length === 1;
       const now = new Date();
       const [attempt] = await tx.insert(paystackCancellationAttempts).values({
         billingOwnerUserId: userId,
         subscriptionCode: safe ? exact[0].subscriptionCode : null,
         status: safe ? "requested" : "manual_review_required",
         requestedAt: now,
-        failureCode: safe ? null : identities.length === 0 ? "missing_active_identity" : "ambiguous_active_identity",
+        failureCode: inFlight.rows.length ? "catchup_payment_in_flight" : safe ? null : identities.length === 0 ? "missing_active_identity" : "ambiguous_active_identity",
         updatedAt: now,
       }).returning();
       await tx.update(userSubscriptions)
@@ -2963,7 +2972,7 @@ export class BillingService {
   }
 
   async previewManualLegacyPaystackAccountingSettlement(input: ManualLegacyPaystackAccountingInput) {
-    if (isCatchupReference(input.reference)) throw new Error("Catch-up payments require their dedicated reconciliation workflow");
+    if (isCatchupReference(input.reference)) throw new CatchupWorkflowConflict("Use Billing Operations to reconcile this catch-up payment.");
     await this.requirePaystackBillingSchema();
     return this.manualLegacyPaystackAccountingService(db).preview(input);
   }
@@ -2973,7 +2982,7 @@ export class BillingService {
     adminUserId: number,
     confirmation: { confirmed: boolean; previewFingerprint: string },
   ) {
-    if (isCatchupReference(input.reference)) throw new Error("Catch-up payments require their dedicated reconciliation workflow");
+    if (isCatchupReference(input.reference)) throw new CatchupWorkflowConflict("Use Billing Operations to reconcile this catch-up payment.");
     await this.requirePaystackBillingSchema();
     return db.transaction(async (tx) => (
       this.manualLegacyPaystackAccountingService(tx).execute(input, adminUserId, confirmation)
@@ -3136,7 +3145,7 @@ export class BillingService {
   }
 
   async previewLegacyPaystackRenewalSettlement(input: LegacyRenewalSettlementInput) {
-    if (isCatchupReference(input.reference)) throw new Error("Catch-up payments require their dedicated reconciliation workflow");
+    if (isCatchupReference(input.reference)) throw new CatchupWorkflowConflict("Use Billing Operations to reconcile this catch-up payment.");
     await this.requirePaystackBillingSchema();
     const assessment = await this.legacyRenewalSettlementService(db).preview(input);
     const confirmationFingerprint = legacyRenewalSettlementFingerprint(input, assessment);
@@ -3148,7 +3157,7 @@ export class BillingService {
     adminUserId: number,
     previewFingerprint: string,
   ) {
-    if (isCatchupReference(input.reference)) throw new Error("Catch-up payments require their dedicated reconciliation workflow");
+    if (isCatchupReference(input.reference)) throw new CatchupWorkflowConflict("Use Billing Operations to reconcile this catch-up payment.");
     await this.requirePaystackBillingSchema();
     return db.transaction(async (tx) => ({
       ...await this.legacyRenewalSettlementService(tx).execute(input, adminUserId, previewFingerprint),
@@ -3482,6 +3491,9 @@ export class BillingService {
       // before the attempt lock prevents checkout creation from racing a renewal.
       await tx.execute(sql`SELECT pg_advisory_xact_lock(${input.billingOwnerUserId}, 36)`);
       await tx.execute(sql`SELECT pg_advisory_xact_lock(${input.billingOwnerUserId}, 41)`);
+      const hold = await tx.execute(sql`SELECT id FROM billing_events WHERE user_id=${input.billingOwnerUserId}
+        AND event_type='admin_paystack_collection_hold' AND processed=false LIMIT 1`);
+      if (hold.rows.length) return { outcome: "checkout_blocked", reason: "operator_collection_hold" };
 
       const [existingSubscription] = await tx
         .select()

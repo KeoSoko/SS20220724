@@ -509,7 +509,7 @@ export function SubscriptionPage() {
     },
   });
 
-  const openPaymentMethodManager = () => {
+  const openPaymentMethodManager = async () => {
     // Opening the tab during the click keeps browsers from treating it as an
     // unsolicited popup while the server verifies the Paystack relationship.
     const paystackWindow = window.open('about:blank', 'paystack-subscription-management');
@@ -518,16 +518,13 @@ export function SubscriptionPage() {
       paystackWindow.document.title = 'Opening secure Paystack page…';
     }
 
-    managePaymentMethodMutation.mutate(undefined, {
-      onSuccess: ({ url }) => {
-        if (paystackWindow && !paystackWindow.closed) {
-          paystackWindow.location.replace(url);
-        } else {
-          window.location.assign(url);
-        }
-      },
-      onError: () => paystackWindow?.close(),
-    });
+    try {
+      const { url } = await managePaymentMethodMutation.mutateAsync();
+      if (paystackWindow && !paystackWindow.closed) paystackWindow.location.replace(url);
+      else window.location.assign(url);
+    } catch {
+      paystackWindow?.close();
+    }
   };
 
   useEffect(() => {

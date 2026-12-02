@@ -22,6 +22,7 @@ function fixture() {
   const repository = {
     load:vi.fn(async () => ({ ...local })), attempt:vi.fn(async () => saved),
     claim:vi.fn(async (intent:CatchupIntent) => { if(saved) return false; saved=intent; return true; }),
+    collectionHold:vi.fn(async()=>1), dispatch:vi.fn(async()=>true), stopUnsent:vi.fn(async()=>false), completed:vi.fn(async()=>false),
     settle:vi.fn(async () => true),
   };
   const provider = {
@@ -101,6 +102,39 @@ describe("guarded Paystack renewal catch-up", () => {
     expect(f.repository.claim).not.toHaveBeenCalled();
     expect(f.provider.charge).not.toHaveBeenCalled();
   });
+  it("requires a hold before reading history and rechecks it on execution",async()=>{
+    const f=fixture(); const preview=await f.service.preview(input);
+    f.repository.collectionHold.mockRejectedValue(new Error("hold missing"));
+    await expect(f.service.execute(input,preview.confirmationToken,true,1)).rejects.toThrow("hold missing");
+    expect(f.provider.successfulPayments).toHaveBeenCalledTimes(1);
+    expect(f.provider.charge).not.toHaveBeenCalled();
+  });
+  it("never sends an expired charge after winning dispatch",async()=>{
+    const f=fixture();
+    const nearEnd="2026-09-17T17:01:00Z";
+    f.subscription.next_payment_date=f.subscription.most_recent_invoice.period_end=nearEnd;
+    f.local.periodStart=f.subscription.most_recent_invoice.period_start="2026-08-17T17:01:00Z";
+    const preview=await f.service.preview(input);
+    f.repository.dispatch.mockImplementation(async()=>{ f.advance(); return true; });
+    await expect(f.service.execute(input,preview.confirmationToken,true,1)).resolves.toMatchObject({outcome:"no_charge_sent"});
+    expect(f.repository.stopUnsent).toHaveBeenCalledWith(expect.anything(),1,"deadline");
+    expect(f.provider.charge).not.toHaveBeenCalled();
+  });
+  it("does not charge after cancellation wins dispatch",async()=>{
+    const f=fixture(); const preview=await f.service.preview(input);
+    f.repository.dispatch.mockResolvedValue(false);
+    await expect(f.service.execute(input,preview.confirmationToken,true,1)).resolves.toMatchObject({outcome:"dispatch_not_authorized"});
+    expect(f.provider.charge).not.toHaveBeenCalled();
+  });
+  it("returns recorded completion after a schedule advance but refuses new writes",async()=>{
+    const f=fixture(); const preview=await f.service.preview(input);
+    await f.service.execute(input,preview.confirmationToken,true,1);
+    f.subscription.next_payment_date="2026-11-15T10:00:00Z";
+    await expect(f.service.execute(input,preview.confirmationToken,true,1)).rejects.toThrow("provider_state_changed");
+    f.repository.completed.mockResolvedValue(true);
+    await expect(f.service.execute(input,preview.confirmationToken,true,1)).resolves.toMatchObject({outcome:"payment_and_access_applied"});
+    expect(f.repository.settle).toHaveBeenCalledTimes(1);
+  });
   it("a concurrent losing claim cannot charge",async()=>{
     const f=fixture(); const preview=await f.service.preview(input);
     f.repository.claim.mockResolvedValue(false);
@@ -149,6 +183,8 @@ describe("guarded Paystack renewal catch-up", () => {
     expect(runtime).toContain('PAYSTACK_ADMIN_CATCHUP_ENABLED === "true"');
     expect(runtime).toContain('PAYSTACK_ADMIN_CATCHUP_USER_IDS');
     expect(runtime).toContain('pg_advisory_xact_lock($1, 36)');
+    expect(webhooks).toContain("isCatchupReference(data.reference)");
+    expect(webhooks).toContain("Processing Paystack charge success");
     expect(webhooks.indexOf("isCatchupReference(data.reference)")).toBeLessThan(webhooks.indexOf("Processing Paystack charge success"));
   });
 });

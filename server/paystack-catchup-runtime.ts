@@ -50,6 +50,27 @@ async function ownerTransaction<T>(userId: number, callback: (client: any) => Pr
   } finally { client.release(); }
 }
 
+async function collectionHold(database: any, input: CatchupInput) {
+  const result = await database.query(`SELECT id, event_data FROM billing_events
+    WHERE user_id=$1 AND event_type='admin_paystack_collection_hold' AND processed=false`, [input.userId]);
+  if (result.rows.length !== 1 || result.rows[0].event_data?.invoiceCode !== input.invoiceCode
+    || !result.rows[0].event_data?.operator || !result.rows[0].event_data?.ticket) throw new Error("operator_collection_hold_required");
+  return Number(result.rows[0].id);
+}
+
+async function recordedCompletion(database: any, intent: CatchupIntent, payment: any) {
+  const result = await database.query(`SELECT a.event_data FROM billing_events a JOIN payment_transactions p
+    ON p.platform_transaction_id=a.event_data->>'reference' AND p.user_id=a.user_id
+    WHERE a.user_id=$1 AND a.event_type=$2 AND a.event_data->>'reference'=$3 AND a.processed=true
+    AND EXISTS (SELECT 1 FROM billing_events settled WHERE settled.user_id=a.user_id AND settled.processed=true
+      AND settled.event_type='admin_paystack_catchup_settled' AND settled.event_data->>'reference'=$3
+      AND settled.event_data->>'invoiceCode'=$8 AND settled.event_data->>'periodEnd'=$9)
+    AND p.platform='paystack' AND p.payment_method='admin_catchup' AND p.status='completed'
+    AND p.subscription_id=$4 AND p.amount=$5 AND p.currency=$6 AND p.provider_transaction_id=$7`,
+    [intent.userId, attemptType, intent.reference, intent.subscriptionId, intent.amount, intent.currency, String(payment.id), intent.invoiceCode, intent.periodEnd]);
+  return result.rows.length === 1 && sameCatchupState(result.rows[0].event_data.intent, intent);
+}
+
 function providerWithStoredCredential(): { provider: CatchupProvider; signingKey: string } {
   const key = process.env.PAYSTACK_SECRET_KEY;
   if (!key || !/^sk_(live|test)_/.test(key)) throw new Error("paystack_credential_unavailable");
@@ -107,6 +128,7 @@ export async function catchupRuntime(input: CatchupInput) {
   const { provider, signingKey } = providerWithStoredCredential();
   return createCatchupService({
     load: value => readLocal(pool, value),
+    collectionHold: value => collectionHold(pool, value),
     async attempt(reference) {
       const result = await pool.query("SELECT event_data FROM billing_events WHERE event_type=$1 AND event_data->>'reference'=$2", [attemptType, reference]);
       if (result.rows.length > 1) throw new Error("attempt_ambiguous");
@@ -117,26 +139,50 @@ export async function catchupRuntime(input: CatchupInput) {
         const previous = await client.query("SELECT id FROM billing_events WHERE user_id=$1 AND event_type=$2 AND (processed=false OR event_data->>'reference'=$3)", [intent.userId, attemptType, intent.reference]);
         if (previous.rows.length) return false;
         const fresh = await readLocal(client, input);
-        const { invoiceCode, reference, periodEnd, authorizationHash, emailHash, mode, ...approvedLocal } = intent;
+        const { invoiceCode, reference, periodEnd, authorizationHash, emailHash, mode, holdId, ...approvedLocal } = intent;
+        if (holdId !== await collectionHold(client, input)) throw new Error("collection_hold_changed");
         if (!sameCatchupState(fresh, approvedLocal)) throw new Error("local_state_changed_before_claim");
         await client.query("INSERT INTO billing_events(user_id,event_type,event_data,processed) VALUES($1,$2,$3,false)",
-          [intent.userId, attemptType, JSON.stringify({ reference: intent.reference, intent, adminId })]);
+          [intent.userId, attemptType, JSON.stringify({ reference: intent.reference, intent, adminId, dispatchState: "claimed" })]);
         return true;
       });
     },
+    async dispatch(intent, adminId) {
+      return ownerTransaction(intent.userId, async client => {
+        if (intent.holdId !== await collectionHold(client, input)) throw new Error("collection_hold_changed");
+        const result = await client.query(`UPDATE billing_events SET event_data=event_data || $4::jsonb
+          WHERE user_id=$1 AND event_type=$2 AND event_data->>'reference'=$3 AND processed=false
+          AND event_data->>'dispatchState'='claimed' RETURNING id`, [intent.userId, attemptType, intent.reference,
+          JSON.stringify({dispatchState:"dispatched", dispatchAdminId:adminId})]);
+        return result.rows.length === 1;
+      });
+    },
+    async stopUnsent(intent, adminId, reason) {
+      return ownerTransaction(intent.userId, async client => {
+        // Only the dispatch winner may report its own deadline miss. Recovery
+        // may retire a claim only if it wins the transition before dispatch.
+        const result = await client.query(`UPDATE billing_events SET processed=true, event_data=event_data || $4::jsonb
+          WHERE user_id=$1 AND event_type=$2 AND event_data->>'reference'=$3 AND processed=false
+          AND event_data->>'dispatchState'=$5 RETURNING id`, [intent.userId, attemptType, intent.reference,
+          JSON.stringify({dispatchState:"unsent", reason, resolvedBy:adminId}), reason === "deadline" ? "dispatched" : "claimed"]);
+        if (result.rows.length) return true;
+        const existing = await client.query(`SELECT id FROM billing_events WHERE user_id=$1 AND event_type=$2
+          AND event_data->>'reference'=$3 AND event_data->>'dispatchState'='unsent'`, [intent.userId, attemptType, intent.reference]);
+        return existing.rows.length === 1;
+      });
+    },
+    completed: (intent, payment) => recordedCompletion(pool, intent, payment),
     async settle(intent: CatchupIntent, payment, adminId) {
       return ownerTransaction(intent.userId, async client => {
-        const prior = await client.query("SELECT user_id,subscription_id,amount,currency FROM payment_transactions WHERE platform='paystack' AND platform_transaction_id=$1", [intent.reference]);
         const audit = await client.query("SELECT id,processed,event_data FROM billing_events WHERE user_id=$1 AND event_type=$2 AND event_data->>'reference'=$3 FOR UPDATE", [intent.userId, attemptType, intent.reference]);
         if (audit.rows.length !== 1 || !sameCatchupState(audit.rows[0].event_data.intent, intent)) return false;
-        if (prior.rows.length) {
-          const row = prior.rows[0];
-          return audit.rows[0].processed === true && row.user_id === intent.userId && row.subscription_id === intent.subscriptionId
-            && row.amount === intent.amount && row.currency === intent.currency;
-        }
+        if (audit.rows[0].processed) return recordedCompletion(client, intent, payment);
+        const prior = await client.query("SELECT id FROM payment_transactions WHERE platform='paystack' AND platform_transaction_id=$1", [intent.reference]);
+        if (prior.rows.length) return false;
         const fresh = await readLocal(client, input);
-        const { invoiceCode, reference, periodEnd, authorizationHash, emailHash, mode, ...approvedLocal } = intent;
+        const { invoiceCode, reference, periodEnd, authorizationHash, emailHash, mode, holdId, ...approvedLocal } = intent;
         if (!sameCatchupState(fresh, approvedLocal) || Date.parse(intent.periodEnd) <= Date.now()) return false;
+        if (intent.holdId !== undefined && intent.holdId !== await collectionHold(client, input)) return false;
         const inserted = await client.query(`INSERT INTO payment_transactions
           (user_id,subscription_id,amount,currency,status,platform,payment_method,platform_transaction_id,platform_subscription_id,
            provider_transaction_id,provider_verified_at,metadata,description)

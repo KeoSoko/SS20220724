@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
 
+export class CatchupWorkflowConflict extends Error {}
+
 export interface CatchupInput { userId: number; subscriptionId: number; invoiceCode: string }
 export interface CatchupLocal {
   userId: number; subscriptionId: number; customerCode: string; subscriptionCode: string;
@@ -9,7 +11,7 @@ export interface CatchupLocal {
 }
 export interface CatchupIntent extends CatchupLocal {
   invoiceCode: string; reference: string; periodEnd: string; authorizationHash: string;
-  emailHash: string; mode: string;
+  emailHash: string; mode: string; holdId?: number; // Older verification-only intents predate collection holds.
 }
 export interface CatchupRepository {
   load(input: CatchupInput): Promise<CatchupLocal>;
@@ -17,6 +19,10 @@ export interface CatchupRepository {
   // Must commit this claim BEFORE contacting the charge API. Concurrent claims
   // and all claims for the same owner are serialized with the billing lock.
   claim(intent: CatchupIntent, adminId: number): Promise<boolean>;
+  collectionHold(input: CatchupInput): Promise<number>;
+  dispatch(intent: CatchupIntent, adminId: number): Promise<boolean>;
+  stopUnsent(intent: CatchupIntent, adminId: number, reason: "deadline" | "recovery"): Promise<boolean>;
+  completed(intent: CatchupIntent, payment: any): Promise<boolean>;
   settle(intent: CatchupIntent, payment: any, adminId: number): Promise<boolean>;
 }
 export interface CatchupProvider {
@@ -43,17 +49,17 @@ export function createCatchupService(
   now: () => number = Date.now,
 ) {
   const sign = (payload: string) => crypto.createHmac("sha256", signingKey).update(payload).digest("hex");
-  const token = (intent: CatchupIntent) => {
-    const payload = Buffer.from(JSON.stringify({ intent, expiresAt: now() + 5 * 60_000 })).toString("base64url");
+  const token = (intent: CatchupIntent, verificationOnly: boolean) => {
+    const payload = Buffer.from(JSON.stringify({ intent, verificationOnly, expiresAt: now() + 5 * 60_000 })).toString("base64url");
     return `${payload}.${sign(payload)}`;
   };
-  const decode = (value: string): CatchupIntent => {
+  const decode = (value: string): { intent: CatchupIntent; verificationOnly?: boolean } => {
     const parts = value.split(".");
     requireGuard(parts.length === 2 && /^[a-f0-9]{64}$/.test(parts[1]), "invalid_confirmation");
     requireGuard(crypto.timingSafeEqual(Buffer.from(parts[1], "hex"), Buffer.from(sign(parts[0]), "hex")), "invalid_confirmation");
     const body = JSON.parse(Buffer.from(parts[0], "base64url").toString());
     requireGuard(body.expiresAt > now(), "preview_expired");
-    return body.intent;
+    return body;
   };
   const assess = async (input: CatchupInput) => {
     const local = await repository.load(input);
@@ -96,12 +102,13 @@ export function createCatchupService(
     const reference = catchupReference(input.invoiceCode);
     const verified = await provider.verify(reference);
     requireGuard(verified.kind === "absent", "reference_already_exists");
+    const holdId = await repository.collectionHold(input);
     const payments = await provider.successfulPayments(subscription.customer.id, local.periodStart);
     // Any same-value successful payment in this period requires review, even if
     // another operator used a different reference. R1 tokenization is excluded.
     requireGuard(!payments.some(payment => payment.amount === local.amount && payment.currency === "ZAR"), "possible_existing_period_payment");
     const intent: CatchupIntent = {
-      ...local, invoiceCode: input.invoiceCode, reference,
+      ...local, holdId, invoiceCode: input.invoiceCode, reference,
       periodEnd: new Date(end).toISOString(), authorizationHash: hash(authorization.authorization_code),
       emailHash: hash(email), mode: provider.mode,
     };
@@ -123,6 +130,7 @@ export function createCatchupService(
       && payment.id && Number.isFinite(Date.parse(payment.paid_at ?? payment.paidAt))
       && Date.parse(payment.paid_at ?? payment.paidAt) >= Date.parse(intent.periodStart)
       && Date.parse(payment.paid_at ?? payment.paidAt) < Date.parse(intent.periodEnd), "verified_payment_mismatch");
+    if (await repository.completed(intent, payment)) return { outcome: "payment_and_access_applied", reference: intent.reference };
     const current = await provider.subscription(intent.subscriptionCode);
     requireGuard(current?.domain === intent.mode && current?.subscription_code === intent.subscriptionCode
       && current?.customer?.customer_code === intent.customerCode && current?.plan?.plan_code === intent.planCode
@@ -142,26 +150,33 @@ export function createCatchupService(
         amount: intent.amount, currency: intent.currency, mode: intent.mode, reference, invoiceCode: intent.invoiceCode,
         userId: intent.userId, subscriptionId: intent.subscriptionId,
         periodEnd: intent.periodEnd, recurringSubscriptionMutation: "none",
-        confirmationToken: token(intent) };
+        confirmationToken: token(intent, !!prior) };
     },
     async execute(input: CatchupInput, confirmationToken: string, confirmed: boolean, adminId: number) {
       requireGuard(confirmed === true, "explicit_confirmation_required");
-      const approved = decode(confirmationToken);
+      const { intent: approved, verificationOnly } = decode(confirmationToken);
       requireGuard(approved.userId === input.userId && approved.subscriptionId === input.subscriptionId
         && approved.invoiceCode === input.invoiceCode && approved.mode === provider.mode, "confirmation_owner_mismatch");
       const prior = await repository.attempt(approved.reference);
       if (prior) {
         requireGuard(sameCatchupState(prior, approved), "attempt_changed");
+        if (verificationOnly && await repository.stopUnsent(prior, adminId, "recovery")) return { outcome: "no_charge_sent", reference: prior.reference };
         return reconcile(prior, adminId); // NEVER charge a second time.
       }
+      requireGuard(!verificationOnly, "attempt_missing");
       const fresh = await assess(input);
       requireGuard(sameCatchupState(fresh.intent, approved), "preview_changed");
       if (!await repository.claim(fresh.intent, adminId)) return { outcome: "attempt_already_claimed", reference: approved.reference };
+      if (!await repository.dispatch(approved, adminId)) return { outcome: "dispatch_not_authorized", reference: approved.reference };
+      if (Date.parse(approved.periodEnd) <= now()) {
+        await repository.stopUnsent(approved, adminId, "deadline");
+        return { outcome: "no_charge_sent", reference: approved.reference };
+      }
       try {
         await provider.charge({ email: fresh.email, amount: approved.amount, currency: approved.currency,
           authorization_code: fresh.authorizationCode, reference: approved.reference,
-          metadata: { catchupInvoice: approved.invoiceCode, catchupSubscription: approved.subscriptionCode,
-            catchupUser: approved.userId } }); // Intentionally NO plan parameter.
+          metadata: JSON.stringify({ catchupInvoice: approved.invoiceCode, catchupSubscription: approved.subscriptionCode,
+            catchupUser: approved.userId }) }); // Intentionally NO plan parameter.
       } catch { /* Ambiguous/failed charge: verify, never retry. */ }
       return reconcile(approved, adminId);
     },

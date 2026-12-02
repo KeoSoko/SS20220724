@@ -27,6 +27,7 @@ import {
 } from "./growth-dashboard-metrics";
 import { CAMPAIGN_REGISTRY, LIFECYCLE_CAMPAIGNS, buildCopy, verifyUnsubscribeToken } from "./lifecycle-emails";
 import { resolvePublicAppOrigin } from "./public-app-origin";
+import { CatchupWorkflowConflict } from "./paystack-catchup";
 import { catchupRuntime, catchupEnabledFor } from "./paystack-catchup-runtime";
 import { grantComplimentaryAccess } from "./complimentary-access";
 
@@ -1203,6 +1204,7 @@ export function registerAdminRoutes(app: Express) {
     try {
       return res.json(await billingService.previewManualLegacyPaystackAccountingSettlement(input));
     } catch (error: any) {
+      if (error instanceof CatchupWorkflowConflict) return res.status(409).json({ code: "catchup_workflow_required", error: error.message, path: "/command-center/billing" });
       log(`Error previewing manual Paystack accounting settlement: ${error.message}`, "admin");
       return res.status(500).json({ error: "Failed to preview manual accounting settlement" });
     }
@@ -1226,6 +1228,7 @@ export function registerAdminRoutes(app: Express) {
       if (result.outcome === "confirmation_required") return res.status(400).json(result);
       return res.json(result);
     } catch (error: any) {
+      if (error instanceof CatchupWorkflowConflict) return res.status(409).json({ code: "catchup_workflow_required", error: error.message, path: "/command-center/billing" });
       log(`Error executing manual Paystack accounting settlement: ${error.message}`, "admin");
       return res.status(500).json({ error: "Failed to execute manual accounting settlement" });
     }
@@ -1237,6 +1240,7 @@ export function registerAdminRoutes(app: Express) {
     try {
       return res.json(await billingService.previewLegacyPaystackRenewalSettlement(input));
     } catch (error: any) {
+      if (error instanceof CatchupWorkflowConflict) return res.status(409).json({ code: "catchup_workflow_required", error: error.message, path: "/command-center/billing" });
       log(`Error previewing legacy Paystack renewal settlement: ${error.message}`, "admin");
       return res.status(500).json({ error: "Failed to preview legacy renewal settlement" });
     }
@@ -1259,6 +1263,7 @@ export function registerAdminRoutes(app: Express) {
       }
       return res.json(result);
     } catch (error: any) {
+      if (error instanceof CatchupWorkflowConflict) return res.status(409).json({ code: "catchup_workflow_required", error: error.message, path: "/command-center/billing" });
       log(`Error executing legacy Paystack renewal settlement: ${error.message}`, "admin");
       return res.status(500).json({ error: "Failed to execute legacy renewal settlement" });
     }

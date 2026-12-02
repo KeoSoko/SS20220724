@@ -8,6 +8,11 @@ import { getSubscriptionStatus, getEffectiveSubscriptionStatus } from "./subscri
 const body = () => ({ subscriptionId: 354, expiresAt: new Date(Date.now() + 86400000).toISOString(), reason: "Goodwill access following payment difficulties", confirmed: true });
 beforeEach(() => { vi.clearAllMocks(); mocks.owner.mockResolvedValue({ state: "resolved", canManageBilling: true, billingOwnerUserId: 385 }); mocks.query.mockResolvedValue({ rows: [] }); });
 describe("audited complimentary access", () => {
+  it("rejects February 30 within the allowed window and accepts leap day with an offset", () => {
+    const now = Date.parse("2028-02-01T00:00:00Z");
+    expect(() => validateComplimentaryInput({ ...body(), expiresAt: "2028-02-30T00:00:00Z" }, now)).toThrow();
+    expect(validateComplimentaryInput({ ...body(), expiresAt: "2028-02-29T01:00:00+01:00" }, now).expiresAt).toBe("2028-02-29T00:00:00.000Z");
+  });
   it("rejects expired, excessive, unconfirmed and unaudited requests", () => {
     for (const change of [{ confirmed: false }, { reason: "short" }, { expiresAt: "invalid" }, { expiresAt: new Date(Date.now() - 1).toISOString() }, { expiresAt: new Date(Date.now() + 91 * 86400000).toISOString() }]) expect(() => validateComplimentaryInput({ ...body(), ...change })).toThrow();
   });

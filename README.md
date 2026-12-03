@@ -18,7 +18,19 @@
 
 The category routing in `server/index.ts` is explicit to avoid accidental matcher misses:
 
-- Auth rate limit category: `/api/login`, `/api/register`, `/api/logout`, `/api/reset-password`, `/api/verify-email`, `/api/resend-verification`, `/api/token`, `/api/emergency-login`, `/api/invalidate-tokens`.
-- Upload rate limit category: `/api/profile/picture`, `/api/receipts`, `/api/receipts/scan`, `/api/business-profile/logo`, `/api/webhooks/inbound-email`.
+- Auth rate limit category: `/api/login`, `/api/register`, `/api/logout`, `/api/reset-password`, `/api/verify-email`, `/api/resend-verification`, `/api/token`, `/api/invalidate-tokens`.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:4ed3fa024212486e7938d84d45487c7db56883ab38c8a9a9734d47fd8f54daee -->
+
+- Upload rate limit category: all routes listed under the large body parser category, plus `/api/webhooks/inbound-email`. Both use the same upload route matching, regardless of path casing or a trailing slash. Rate limiting runs before body parsing.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - Search rate limit category: paths prefixed with `/api/search`, `/api/smart-search`, `/api/receipts/search`, `/api/receipts/smart-search`, `/api/tax/ask`, `/api/tax-assistant`.
-- Large body parser category: `/api/profile/picture`, `/api/receipts`, `/api/receipts/scan`, `/api/business-profile/logo`.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:112eb00463efc22a475f0f67f1a0b6ca967ad51b0250306a770619297d824841 -->
+
+- Large body parser category: `/api/profile/picture`, `/api/receipts`, `/api/receipts/scan`, `/api/business-profile/logo`, and POST `/api/receipts/:id/attach-image`.
+
+<!-- /coderabbit-ai-generated:v1 -->

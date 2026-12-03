@@ -10,6 +10,7 @@ import { useToast } from "@/hooks/use-toast";
 import { authStore } from "../lib/auth-store";
 import { writeReturningUserMarker } from "../lib/auth-mode";
 import { getAttributionVisitorIdForRegistration } from "../lib/attribution";
+import { registrationErrorFromResponse } from "../lib/registration-error";
 
 // Response types from authentication endpoints
 interface AuthResponse {
@@ -300,76 +301,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
   }, [user, error, isLoading]);
 
-  // Enhanced login mutation with special handling for test accounts
+  // Sign in through the standard password flow
   const loginMutation = useMutation({
     mutationFn: async (credentials: LoginData) => {
       console.log("Attempting login with credentials:", credentials.username);
 
-      // Special case for KeoSoko user to bypass potential server-side issues
-      if (credentials.username === "KeoSoko") {
-        console.log("Special login flow for KeoSoko account");
-
-        try {
-          // First, clear any existing authentication that might interfere
-          await fetch("/api/logout", {
-            method: "POST",
-            credentials: "include"
-          });
-
-          // Remove any stored tokens
-          removeToken();
-          sessionStorage.clear();
-          localStorage.removeItem('auth_user');
-
-          console.log("Cleared existing auth state for KeoSoko login");
-
-          // Add a delay to ensure logout is processed
-          await new Promise(r => setTimeout(r, 500));
-
-          // Next, try the emergency direct login endpoint
-          const emergencyResponse = await fetch("/api/emergency-login", {
-            method: "POST",
-            headers: { 
-              "Content-Type": "application/json",
-              "X-KeoSoko-Special": "true" // Special header for tracing
-            },
-            body: JSON.stringify({
-              username: "KeoSoko", // Force correct username
-              password: credentials.password,
-              bypassKey: "keosoko-special-login-bypass"
-            }),
-            credentials: "include"
-          });
-
-          if (emergencyResponse.ok) {
-            const data = await emergencyResponse.json();
-            console.log("Emergency login successful:", data);
-
-            // Store user ID to verify it later
-            sessionStorage.setItem('expected_user_id', data.user.id.toString());
-
-            return data as AuthResponse;
-          }
-
-          console.warn("Emergency login failed, trying standard login");
-        } catch (err) {
-          console.warn("Emergency login endpoint failed:", err);
-          // Continue to standard login flow but with special handling
-        }
-      }
-
-      // Standard login flow
       const response = await fetch("/api/login", {
         method: "POST",
-        headers: { 
-          "Content-Type": "application/json",
-          // Add special headers for KeoSoko to help server identify the request and enforce exact case
-          ...(credentials.username === "KeoSoko" ? {
-            "X-Special-Account": "true",
-            "X-Exact-Case": "true",
-            "X-Debug-Info": "keosoko-auth-flow"
-          } : {})
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(credentials),
         credentials: "include"
       });
@@ -462,22 +401,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const errorText = await response.text();
         console.error("Registration failed:", response.status, errorText);
 
-        // Parse error for better user feedback
-        try {
-          const errorData = JSON.parse(errorText);
-          // Create a structured error object that maintains all the server response data
-          const error = new Error(errorData.error || `Registration failed: ${response.status}`);
-          // Attach additional properties for the frontend to use
-          (error as any).field = errorData.field;
-          (error as any).action = errorData.action;
-          (error as any).message = errorData.message || errorData.error;
-          (error as any).suggestion = errorData.suggestion;
-          (error as any).status = response.status;
-          throw error;
-        } catch (parseError) {
-          // If JSON parsing fails, throw a basic error
-          throw new Error(`Registration failed: ${response.status} ${response.statusText}`);
-        }
+        throw registrationErrorFromResponse(response.status, response.statusText, errorText);
       }
 
       const data = await response.json();
@@ -561,6 +485,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAuthToken(data.token);
     },
     onError: (error: Error) => {
+      if ((error as Error & { status?: number }).status === 403) {
+        toast({
+          title: "Sign in again to refresh your session",
+          variant: "destructive",
+        });
+        return;
+      }
+      if ((error as Error & { status?: number }).status === 503) {
+        toast({
+          title: "Couldn't refresh session",
+          description: "Please try again.",
+          variant: "destructive",
+        });
+        return;
+      }
       toast({
         title: "Session expired",
         description: "Please log in again.",

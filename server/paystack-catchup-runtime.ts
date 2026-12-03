@@ -1,7 +1,9 @@
 import { pool } from "./db";
 import { resolveBillingOwner } from "./billing-owner";
 import { requirePaystackBillingSchema } from "./paystack-billing-schema";
-import { createCatchupService, sameCatchupState, type CatchupInput, type CatchupIntent, type CatchupLocal, type CatchupProvider } from "./paystack-catchup";
+import { PAYSTACK_REQUEST_TIMEOUT_MS, createCatchupService, sameCatchupState, type CatchupInput, type CatchupIntent, type CatchupLocal, type CatchupProvider } from "./paystack-catchup";
+
+import { getPaystackSecretKey } from "./paystack-credential";
 
 const attemptType = "admin_paystack_catchup_attempt";
 export const catchupEnabledFor = (userId: number) =>
@@ -72,14 +74,14 @@ async function recordedCompletion(database: any, intent: CatchupIntent, payment:
 }
 
 function providerWithStoredCredential(): { provider: CatchupProvider; signingKey: string } {
-  const key = process.env.PAYSTACK_SECRET_KEY;
+  const key = getPaystackSecretKey();
   if (!key || !/^sk_(live|test)_/.test(key)) throw new Error("paystack_credential_unavailable");
   const mode = key.startsWith("sk_live_") ? "live" : "test";
   if (process.env.NODE_ENV === "production" && mode !== "live") throw new Error("production_live_credential_required");
   const request = async (path: string, body?: Record<string, unknown>) => {
     const response = await fetch(`https://api.paystack.co${path}`, {
       method: body ? "POST" : "GET", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(15_000),
+      ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(PAYSTACK_REQUEST_TIMEOUT_MS),
     });
     const data = await response.json().catch(() => null);
     return { response, data };
@@ -97,7 +99,7 @@ function providerWithStoredCredential(): { provider: CatchupProvider; signingKey
       // Never interpret timeouts, auth errors, rate limits, invalid JSON, or
       // arbitrary provider failures as proof that a reference does not exist.
       if ([400, 404].includes(response.status) && data?.status === false
-        && ["Transaction reference not found", "Transaction not found"].includes(data.message)) return { kind: "absent" };
+        && ["Transaction reference not found", "Transaction reference not found.", "Transaction not found"].includes(data.message)) return { kind: "absent" };
       throw new Error("provider_reference_verification_unavailable");
     },
     async successfulPayments(customerId, since) {
@@ -150,6 +152,9 @@ export async function catchupRuntime(input: CatchupInput) {
     async dispatch(intent, adminId) {
       return ownerTransaction(intent.userId, async client => {
         if (intent.holdId !== await collectionHold(client, input)) throw new Error("collection_hold_changed");
+        const fresh = await readLocal(client, input);
+        const { invoiceCode, reference, periodEnd, authorizationHash, emailHash, mode, holdId, ...approvedLocal } = intent;
+        if (!sameCatchupState(fresh, approvedLocal)) return false;
         const result = await client.query(`UPDATE billing_events SET event_data=event_data || $4::jsonb
           WHERE user_id=$1 AND event_type=$2 AND event_data->>'reference'=$3 AND processed=false
           AND event_data->>'dispatchState'='claimed' RETURNING id`, [intent.userId, attemptType, intent.reference,

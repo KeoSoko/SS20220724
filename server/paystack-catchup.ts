@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
 
+export const PAYSTACK_REQUEST_TIMEOUT_MS = 15_000;
+
 export class CatchupWorkflowConflict extends Error {}
 
 export interface CatchupInput { userId: number; subscriptionId: number; invoiceCode: string }
@@ -166,9 +168,10 @@ export function createCatchupService(
       requireGuard(!verificationOnly, "attempt_missing");
       const fresh = await assess(input);
       requireGuard(sameCatchupState(fresh.intent, approved), "preview_changed");
+      requireGuard(Date.parse(approved.periodEnd) > now() + PAYSTACK_REQUEST_TIMEOUT_MS, "billing_period_expiring");
       if (!await repository.claim(fresh.intent, adminId)) return { outcome: "attempt_already_claimed", reference: approved.reference };
       if (!await repository.dispatch(approved, adminId)) return { outcome: "dispatch_not_authorized", reference: approved.reference };
-      if (Date.parse(approved.periodEnd) <= now()) {
+      if (Date.parse(approved.periodEnd) <= now() + PAYSTACK_REQUEST_TIMEOUT_MS) {
         await repository.stopUnsent(approved, adminId, "deadline");
         return { outcome: "no_charge_sent", reference: approved.reference };
       }

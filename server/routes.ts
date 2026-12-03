@@ -1,3 +1,4 @@
+import { createLocalReceiptImageHandler } from "./local-receipt-image";
 import type { Express, Request, Response, NextFunction } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
@@ -44,6 +45,7 @@ import {
   customCategories as customCategoriesTable
 } from "@shared/schema";
 import { azureStorage } from "./azure-storage";
+import { receiptImageMessages } from "@shared/receipt-image-access";
 import { azureFormRecognizer } from "./azure-form-recognizer";
 import { localOcrFallback } from "./ocr-fallback";
 import { replitStorage } from "./replit-storage";
@@ -86,6 +88,7 @@ import { accountDeletionService } from "./account-deletion-service";
 import { handleAccountDeletionRequest } from "./account-deletion-handler";
 import { normalizeReceiptExportDateRange } from "./export-date-range";
 import { isCatchupReference } from "./paystack-catchup";
+import { getPaystackSecretKey } from "./paystack-credential";
 import {
   getActivation,
   isClientGrowthEventName,
@@ -350,6 +353,12 @@ async function handlePaystackSubscriptionCreate(data: any) {
       `Paystack subscription identity ${identity.subscriptionCode} recorded for user ${resolved.user.id} as ${identity.status}`,
       'billing',
     );
+    // A checkout can settle before Paystack exposes its SUB_* relationship.
+    // Its durable prior-identity snapshot is resolved by exact provider reads.
+    await billingService.completePendingPaystackUpgradeIdentity(resolved.user.id);
+    if (identity.status === "active") {
+      await billingService.retireVerifiedSupersededSubscription(resolved.user.id, identity.subscriptionCode);
+    }
   } catch (error) {
     log(`Error handling Paystack subscription create: ${error}`, 'billing');
     throw error;
@@ -750,20 +759,19 @@ function getDeferredReplayAttempt(processingError: string | null): number {
   return match ? Number(match[1]) : 0;
 }
 
-async function replayDeferredPaystackWebhooks(limit = 20): Promise<void> {
+export async function replayDeferredPaystackWebhooks(limit = 20): Promise<void> {
   if (deferredPaystackReplayInFlight) return;
-  const readiness = await billingService.getPaystackBillingSchemaReadiness();
-  if (!readiness.ready) return;
-
   deferredPaystackReplayInFlight = true;
   try {
+    const readiness = await billingService.getPaystackBillingSchemaReadiness();
+    if (!readiness.ready) return;
     for (let count = 0; count < limit; count += 1) {
       const outcome = await db.transaction(async (tx) => {
         const [deferredEvent] = await tx
           .select()
           .from(billingEvents)
           .where(and(
-            eq(billingEvents.eventType, "paystack_event_deferred_schema_unavailable"),
+            inArray(billingEvents.eventType, ["paystack_event_deferred_schema_unavailable", "paystack_webhook_received"]),
             eq(billingEvents.processed, false),
             sql`(
               ${billingEvents.processingError} IS NULL
@@ -782,7 +790,8 @@ async function replayDeferredPaystackWebhooks(limit = 20): Promise<void> {
           data?: unknown;
           reference?: unknown;
         } | null;
-        if (typeof envelope?.event !== "string") {
+        if (typeof envelope?.event !== "string" || !envelope.data || typeof envelope.data !== "object"
+          || Array.isArray(envelope.data)) {
           await tx
             .update(billingEvents)
             .set({
@@ -798,10 +807,17 @@ async function replayDeferredPaystackWebhooks(limit = 20): Promise<void> {
           await dispatchPaystackWebhookEvent(envelope.event, envelope.data);
           await tx
             .update(billingEvents)
-            .set({ processed: true, processingError: null })
+            .set({
+              processed: true,
+              processingError: null,
+              // Keep the audit metadata and delivery fingerprint. The provider
+              // payload can contain reusable authorizations and email tokens.
+              eventData: sql`${billingEvents.eventData} - 'data'`,
+            })
             .where(eq(billingEvents.id, deferredEvent.id));
           log(JSON.stringify({
-            event: "paystack_event_replayed_after_schema_ready",
+            event: deferredEvent.eventType === "paystack_event_deferred_schema_unavailable"
+              ? "paystack_event_replayed_after_schema_ready" : "paystack_webhook_processed",
             paystackEvent: envelope.event,
             reference: envelope.reference ?? null,
             deferredEventId: deferredEvent.id,
@@ -815,7 +831,7 @@ async function replayDeferredPaystackWebhooks(limit = 20): Promise<void> {
           await tx
             .update(billingEvents)
             .set({
-              processingError: `${deferredReplayRetryPrefix}:${attempt}:${nextRetryAt}:${message}`,
+              processingError: `${deferredReplayRetryPrefix}:${attempt}:${nextRetryAt}`,
             })
             .where(eq(billingEvents.id, deferredEvent.id));
           log(
@@ -1425,6 +1441,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         renewalState: renewalStatus?.state,
         renewalRecoveryCheckoutEligible: renewalStatus?.recoveryCheckoutEligible ?? false,
         renewalManagementLinkEligible: renewalStatus?.managementLinkEligible ?? false,
+        cardManagementState: billingOwner.state === "resolved" && billingOwner.canManageBilling
+          ? await billingService.getPaystackCardManagementStatus(billingOwner.billingOwnerUserId)
+          : "hidden",
       });
     } catch (error) {
       log(`Error getting subscription status: ${error}`, "api");
@@ -2443,9 +2462,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Validate and parse receipt ID
       const receiptId = validateReceiptId(req.params.id);
       
-      // Debug logging for receipt updates
-      log(`[PATCH receipt ${receiptId}] Request body: ${JSON.stringify(req.body)}`, 'debug');
-
       const userId = getUserId(req);
 
       // Verify receipt exists and belongs to user
@@ -2455,6 +2471,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Validate update data
       const updateData = { ...req.body };
+      // The attachment route generates these references after storing the file.
+      // Ordinary edits must not be able to point at an existing image.
+      if (['blobUrl', 'blobName', 'imageData'].some(field => Object.hasOwn(updateData, field))) {
+        return res.status(400).json({ error: "Use the receipt image attachment endpoint to change the image" });
+      }
 
       if ('storeName' in updateData) {
         const sanitizedStoreName = sanitizeString(updateData.storeName || '');
@@ -3217,6 +3238,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   app.get("/api/receipts/:id/refresh-image-url", requireWorkspaceRole("owner", "editor", "viewer"), async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
     if (!isAuthenticated(req)) return res.sendStatus(401);
 
     try {
@@ -3232,29 +3254,38 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Check if this receipt has a blob
       if (!receipt.blobName) {
-        return res.status(404).json({ error: "Receipt has no associated image" });
+        return res.status(404).json({ status: "missing", error: receiptImageMessages.missing });
       }
 
       // Generate a fresh SAS URL for the blob (works for both old and new storage accounts)
-      log(`Attempting to generate SAS URL for blob: ${receipt.blobName}`, "azure");
-      const sasUrl = await azureStorage.generateSasUrl(receipt.blobName, 24);
-      if (!sasUrl) {
-        log(`Failed to generate SAS URL for blob: ${receipt.blobName}. Azure storage may not be available.`, "azure");
-        return res.status(404).json({ error: "Image not available. Azure storage not configured." });
+      const result = await azureStorage.resolveReceiptImageLink(receipt.blobName);
+      log(`Receipt image link resolution: ${result.status}`, "azure");
+      if (result.status !== "available") {
+        const httpStatus = result.status === "missing" ? 404
+          : result.status === "inaccessible" ? 403
+          : result.status === "archived" || result.status === "rehydrating" ? 409 : 503;
+        return res.status(httpStatus).json({ ...result, error: receiptImageMessages[result.status] });
       }
-      log(`Successfully generated SAS URL for blob: ${receipt.blobName}`, "azure");
 
       // Intentionally do NOT persist this SAS URL back onto the receipt.
       // It is a short-lived, ephemeral access URL derived from the durable
       // `blobName` reference; writing it into `blobUrl` would overwrite the
       // long-lived URL stored at upload time with one that expires sooner,
       // causing the stored link to go stale again after this token expires.
-      res.json({ imageUrl: sasUrl });
+      res.json(result);
     } catch (error: any) {
-      log(`Error refreshing image URL: ${error}`, "api");
-      res.status(500).json({ error: "Failed to refresh image URL" });
+      log("Receipt image link resolution failed", "api");
+      res.status(503).json({ status: "temporarily_unavailable", error: receiptImageMessages.temporarily_unavailable });
     }
   });
+
+  app.post("/api/receipts/:id/local-image",
+    requireWorkspaceRole("owner", "editor", "viewer"),
+    createLocalReceiptImageHandler(
+      req => isAuthenticated(req) ? getUserId(req) : undefined,
+      id => storage.getReceipt(id),
+    ),
+  );
 
   // Proxy endpoint to fetch image data (bypasses CORS for PDF export)
   app.get("/api/receipts/:id/image-data", requireWorkspaceRole("owner", "editor", "viewer"), async (req, res) => {
@@ -4772,8 +4803,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Paystack webhook endpoint - NO AUTHENTICATION REQUIRED (called by Paystack servers)
   app.post("/api/billing/paystack/webhook", async (req, res) => {
-    // CRITICAL: Return 200 OK immediately to prevent Paystack retries/timeouts
-    // Per Paystack docs: acknowledge first, then process asynchronously
     const webhookReceivedAt = new Date().toISOString();
     const { event, data } = req.body || {};
     const reference = data?.reference || 'unknown';
@@ -4782,7 +4811,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     log(`[WEBHOOK_ARRIVAL] timestamp=${webhookReceivedAt} event=${event || 'missing'} reference=${reference} has_metadata_user_id=${hasMetadataUserId}`, 'billing');
 
     // Verify signature BEFORE acknowledging - reject bad actors immediately
-    const webhookSecret = process.env.PAYSTACK_SECRET_KEY;
+    const webhookSecret = getPaystackSecretKey();
     const receivedSignature = req.headers['x-paystack-signature'];
     const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
     if (!webhookSecret || typeof receivedSignature !== 'string' || !rawBody) {
@@ -4803,54 +4832,35 @@ export async function registerRoutes(app: Express): Promise<Server> {
       return res.status(400).json({ error: 'Invalid signature' });
     }
 
-    const readiness = await billingService.getPaystackBillingSchemaReadiness();
-    if (!readiness.ready) {
-      try {
-        await billingService.deferPaystackWebhookForSchema({
-          event: event || "missing",
-          reference,
-          data: data ?? null,
-          receivedAt: webhookReceivedAt,
-          signatureVerified: true,
-          missingSchemaRequirements: readiness.missing,
-          retryAction: "replay_after_billing_schema_ready",
-        });
-        log(JSON.stringify({
-          event: "paystack_event_deferred_schema_unavailable",
-          paystackEvent: event || "missing",
-          reference,
-          missing: readiness.missing,
-        }), "billing");
-        return res.status(200).json({ status: "deferred" });
-      } catch (error: any) {
-        // Do not acknowledge an event that was not durably preserved. Paystack
-        // will retry its signed delivery after this transient database failure.
-        log(`Unable to defer Paystack webhook ${event || "missing"}: ${error.message}`, "billing");
-        return res.status(503).json({ error: "Billing event storage is temporarily unavailable" });
-      }
+    if (typeof event !== "string" || !event || !data || typeof data !== "object" || Array.isArray(data)) {
+      return res.status(400).json({ error: "Invalid webhook envelope" });
     }
 
-    // Return 200 OK immediately - Paystack requires this within 30 seconds
-    res.status(200).json({ status: 'success' });
+    try {
+      const readiness = await billingService.getPaystackBillingSchemaReadiness();
+      await billingService.enqueuePaystackWebhook({
+        event,
+        reference,
+        // Lifecycle handlers fetch provider management tokens when needed.
+        data: JSON.parse(JSON.stringify(data, (key, value) => key === "email_token" ? undefined : value)),
+        received_at: webhookReceivedAt,
+        signatureVerified: true,
+        has_metadata_user_id: hasMetadataUserId,
+        deliveryFingerprint: crypto.createHash("sha256").update(rawBody).digest("hex"),
+        ...(!readiness.ready && {
+          missingSchemaRequirements: readiness.missing,
+          retryAction: "replay_after_billing_schema_ready",
+        }),
+      }, !readiness.ready);
 
-    // Process webhook asynchronously after response is sent
-    setImmediate(async () => {
-      try {
-        // Record webhook arrival for monitoring
-        await billingService.recordBillingEvent(null, 'paystack_webhook_received', {
-          event: event || 'missing',
-          reference,
-          has_metadata_user_id: hasMetadataUserId,
-          received_at: webhookReceivedAt,
-          signature_present: true
-        });
-
-        log(`Paystack webhook processing: ${event}`, 'billing');
-        await dispatchPaystackWebhookEvent(event, data);
-      } catch (error: any) {
-        log(`Error processing Paystack webhook (${event}): ${error.message}`, 'billing');
-      }
-    });
+      // Acknowledge only after the DB commits. The periodic worker also picks
+      // up this event if the process stops before this immediate wake-up.
+      res.status(200).json({ status: readiness.ready ? "success" : "deferred" });
+      if (readiness.ready) scheduleDeferredPaystackWebhookReplay();
+    } catch {
+      log("Unable to persist signed Paystack webhook", "billing");
+      return res.status(503).json({ error: "Billing event storage is temporarily unavailable" });
+    }
   });
 
   // Verify subscription status

@@ -1,13 +1,13 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({ events:[] as any[], payments:[] as any[], operations:[] as string[], providerPayment:null as any,
-  nextDate:"2026-09-15T10:00:00.000Z", status:"paused" }));
+  verifyResponse:null as null | {status:number;data:any}, verifyThrows:false, cancelAfterClaim:false, nextDate:"2026-09-15T10:00:00.000Z", status:"paused" }));
 const query = vi.hoisted(() => vi.fn(async (sql:string, values:any[] = []) => {
   state.operations.push(sql);
   if (sql.includes("SELECT s.*")) return {rows:[{id:354,user_id:385,plan_id:2,status:state.status,
     next_billing_date:new Date(state.nextDate),paystack_customer_code:"CUS_owner",subscription_code:"SUB_owner",
     customer_code:"CUS_owner",plan_code:"PLN_monthly",paystack_plan_code:"PLN_monthly",price:4900,currency:"ZAR",
-    billing_period:"monthly",is_active:true,identity_count:1,pending_checkout:false,cancellation:false,
+    billing_period:"monthly",is_active:true,identity_count:1,pending_checkout:false,cancellation:state.cancelAfterClaim && state.events.length > 0,
     period_payment:state.payments.length>0,subscription_expires_at:null}]};
   if(sql.includes("admin_paystack_collection_hold")) return {rows:[{id:2,event_data:{invoiceCode:"INV_test",operator:"test",ticket:"test"}}]};
   if(sql.includes("SELECT a.event_data")) return {rows:state.payments.length && state.events[0]?.processed ? state.events : []};
@@ -42,6 +42,7 @@ const env={...process.env};
 
 beforeEach(()=>{
   vi.useFakeTimers();vi.setSystemTime(new Date("2026-09-17T12:00:00Z"));
+  state.verifyResponse=null;state.verifyThrows=false;state.cancelAfterClaim=false;
   state.events=[];state.payments=[];state.operations=[];state.providerPayment=null;
   state.nextDate="2026-09-15T10:00:00.000Z";state.status="paused";
   process.env.PAYSTACK_ADMIN_CATCHUP_ENABLED="true";process.env.PAYSTACK_ADMIN_CATCHUP_USER_IDS="385";
@@ -56,6 +57,8 @@ beforeEach(()=>{
         period_start:"2026-09-15T10:00:00.000Z",period_end:"2026-10-15T10:00:00.000Z"}}};
     else if(url.includes("/transaction/verify/")) {
       if(state.providerPayment)data={status:true,data:state.providerPayment};
+      else if(state.verifyThrows) throw new Error("request timed out");
+      else if(state.verifyResponse) ({status,data}=state.verifyResponse);
       else {status=400;data={status:false,message:"Transaction reference not found"};}
     } else if(url.includes("/transaction/charge_authorization")) {
       const body=JSON.parse(options.body);
@@ -99,6 +102,12 @@ describe("catch-up production adapter (mocked provider/database)",()=>{
     }
     expect(state.operations.filter(value=>value.includes("FETCH POST"))).toHaveLength(0);
   });
+  it("blocks dispatch if cancellation appears after the claim",async()=>{
+    state.cancelAfterClaim=true;
+    const service=await catchupRuntime(input);const preview=await service.preview(input);
+    await expect(service.execute(input,preview.confirmationToken,true,1)).resolves.toMatchObject({outcome:"dispatch_not_authorized"});
+    expect(state.operations.some(value=>value.includes("FETCH POST"))).toBe(false);
+  });
   it("does not contact Paystack if the feature gate or owner allowlist is absent",async()=>{
     delete process.env.PAYSTACK_ADMIN_CATCHUP_ENABLED;
     await expect(catchupRuntime(input)).rejects.toThrow("catchup_feature_disabled");
@@ -108,5 +117,31 @@ describe("catch-up production adapter (mocked provider/database)",()=>{
   it("rejects a test credential in production without attempting any provider request",async()=>{
     process.env.NODE_ENV="production";
     await expect(catchupRuntime(input)).rejects.toThrow("production_live_credential_required");expect(fetch).not.toHaveBeenCalled();
+  });
+  it("accepts the canonical live credential in production and evaluates provider evidence in live mode",async()=>{
+    process.env.NODE_ENV="production";process.env.PAYSTACK_SECRET_KEY="sk_live_fake";
+    const service=await catchupRuntime(input);
+    await expect(service.preview(input)).rejects.toThrow("provider_mode_mismatch");
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining("/subscription/"),expect.objectContaining({method:"GET"}));
+  });
+  it("accepts Paystack's exact not-found message with a trailing period",async()=>{
+    state.verifyResponse={status:400,data:{status:false,message:"Transaction reference not found."}};
+    const service=await catchupRuntime(input);
+    await expect(service.preview(input)).resolves.toMatchObject({outcome:"ready_for_confirmation"});
+  });
+  it.each([
+    ["authentication failure",401,{status:false,message:"Invalid key"}],
+    ["rate limit",429,{status:false,message:"Too many requests"}],
+    ["unknown 400 response",400,{status:false,message:"Reference unavailable"}],
+    ["not-found message with successful API status",404,{status:true,message:"Transaction reference not found."}],
+  ])("keeps %s blocked during reference verification",async(_label,status,data)=>{
+    state.verifyResponse={status,data};
+    const service=await catchupRuntime(input);
+    await expect(service.preview(input)).rejects.toThrow("provider_reference_verification_unavailable");
+  });
+  it("keeps reference verification timeouts blocked",async()=>{
+    state.verifyThrows=true;
+    const service=await catchupRuntime(input);
+    await expect(service.preview(input)).rejects.toThrow("request timed out");
   });
 });

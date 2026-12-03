@@ -32,7 +32,7 @@ function fixture() {
   };
   const service = createCatchupService(repository,provider,"signing-key",() => clock);
   return {local,subscription,payment,repository,provider,service,
-    advance:() => {clock+=6*60_000;}, setVerification:(value:any) => {verification=value;} };
+    setTime:(value:number) => { clock=value; }, advance:() => {clock+=6*60_000;}, setVerification:(value:any) => {verification=value;} };
 }
 
 describe("guarded Paystack renewal catch-up", () => {
@@ -134,6 +134,16 @@ describe("guarded Paystack renewal catch-up", () => {
     f.repository.completed.mockResolvedValue(true);
     await expect(f.service.execute(input,preview.confirmationToken,true,1)).resolves.toMatchObject({outcome:"payment_and_access_applied"});
     expect(f.repository.settle).toHaveBeenCalledTimes(1);
+  });
+  it("does not dispatch when the remaining period cannot cover the provider request",async()=>{
+    const f=fixture(); const preview=await f.service.preview(input);
+    f.repository.claim.mockImplementationOnce(async()=>{
+      f.setTime(Date.parse(preview.periodEnd)-14999);
+      return true;
+    });
+    await expect(f.service.execute(input,preview.confirmationToken,true,1)).resolves.toMatchObject({outcome:"no_charge_sent"});
+    expect(f.repository.stopUnsent).toHaveBeenCalledWith(expect.anything(),1,"deadline");
+    expect(f.provider.charge).not.toHaveBeenCalled();
   });
   it("a concurrent losing claim cannot charge",async()=>{
     const f=fixture(); const preview=await f.service.preview(input);

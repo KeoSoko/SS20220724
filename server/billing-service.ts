@@ -27,7 +27,7 @@ import Paystack from "paystack";
 import * as crypto from "crypto";
 import { emailService } from "./email-service";
 import { db, databasePoolSnapshot } from "./db";
-import { and, eq, inArray, isNull, like, lte, ne, or, sql, desc } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, like, lte, ne, or, sql, desc } from "drizzle-orm";
 import {
   advanceBillingDate,
   checkPaystackTransactionOwnership,
@@ -162,6 +162,10 @@ const OPEN_PAYSTACK_CANCELLATION_STATUSES = [
   "manual_review_required",
   "provider_non_renewing",
   "provider_disabled",
+] as const;
+
+const PAYSTACK_PENDING_IDENTITY_EVENTS = [
+  "paystack_replacement_identity_pending", "paystack_upgrade_identity_pending", "paystack_initial_identity_pending",
 ] as const;
 
 export interface PaystackRenewalStatus {
@@ -439,6 +443,19 @@ export class BillingService {
     const userId = owner.billingOwnerUserId;
     return db.transaction(async (tx) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(${userId}, 36)`);
+      await tx.update(paystackCancellationAttempts).set({ status: "completed", updatedAt: new Date() })
+        .where(and(
+          eq(paystackCancellationAttempts.billingOwnerUserId, userId),
+          eq(paystackCancellationAttempts.status, "provider_non_renewing"),
+          sql`exists (select 1 from ${billingEvents} where
+            ${billingEvents.userId} = ${userId} and ${billingEvents.processed} = true
+            and ${billingEvents.eventType} = 'paystack_superseded_subscription_retired'
+            and ${billingEvents.eventData}->>'supersededSubscriptionCode' = ${paystackCancellationAttempts.subscriptionCode})
+            and exists (select 1 from ${paystackSubscriptionIdentities} where
+            ${paystackSubscriptionIdentities.userId} = ${userId}
+            and ${paystackSubscriptionIdentities.status} = 'retired'
+            and ${paystackSubscriptionIdentities.subscriptionCode} = ${paystackCancellationAttempts.subscriptionCode})`,
+        ));
       const [existing] = await tx
         .select()
         .from(paystackCancellationAttempts)
@@ -523,17 +540,51 @@ export class BillingService {
         return { outcome: "rejected" as const, reason: "cancellation_identity_mismatch" };
       }
       const status = input.event === "subscription.disable" ? "provider_disabled" : "provider_non_renewing";
-      if (attempt.status === "provider_disabled" || attempt.status === status) {
-        return { outcome: "confirmed" as const, transition: "already_applied" as const, attempt };
-      }
+      const alreadyConfirmed = attempt.status === "provider_disabled" || attempt.status === status;
+      const [subscription] = await tx.select().from(userSubscriptions)
+        .where(eq(userSubscriptions.userId, input.userId)).limit(1).for("update");
+      if (!subscription) throw new Error("Cancellation subscription missing");
       const now = new Date();
-      const [updated] = await tx.update(paystackCancellationAttempts).set({
+      const confirmedAt = attempt.providerConfirmedAt ?? now;
+      const disabled = attempt.status === "provider_disabled" || status === "provider_disabled";
+      const accessCheckAt = alreadyConfirmed ? attempt.lastCheckedAt ?? confirmedAt : now;
+      const cancelImmediately = disabled && (!subscription.nextBillingDate
+        || new Date(subscription.nextBillingDate) <= accessCheckAt);
+      const needsAccessUpdate = !subscription.cancelledAt || (cancelImmediately && subscription.status !== "cancelled");
+      if (needsAccessUpdate) {
+        await tx.update(userSubscriptions).set({
+          ...(cancelImmediately ? { status: "cancelled" } : {}),
+          cancelledAt: subscription.cancelledAt ?? confirmedAt,
+          updatedAt: now,
+        }).where(eq(userSubscriptions.id, subscription.id));
+      }
+      const [updated] = alreadyConfirmed ? [attempt] : await tx.update(paystackCancellationAttempts).set({
         status,
-        providerConfirmedAt: attempt.providerConfirmedAt ?? now,
+        providerConfirmedAt: confirmedAt,
         lastCheckedAt: now,
         updatedAt: now,
       }).where(eq(paystackCancellationAttempts.id, attempt.id)).returning();
-      return { outcome: "confirmed" as const, transition: "applied" as const, attempt: updated };
+      if (!alreadyConfirmed || needsAccessUpdate) {
+        await tx.insert(billingEvents).values({
+          userId: input.userId,
+          eventType: disabled
+            ? cancelImmediately ? "subscription_cancelled" : "subscription_disable_graceful"
+            : "subscription_not_renewing",
+          eventData: {
+            subscription_code: input.subscriptionCode,
+            subscriptionId: subscription.id,
+            accessUntil: cancelImmediately ? null : subscription.nextBillingDate,
+            cancelledAt: (subscription.cancelledAt ?? confirmedAt).toISOString(),
+          },
+          processed: true,
+        });
+      }
+      return {
+        outcome: "confirmed" as const,
+        transition: alreadyConfirmed && !needsAccessUpdate ? "already_applied" as const : "applied" as const,
+        attempt: updated,
+        accessUntil: cancelImmediately ? null : subscription.nextBillingDate,
+      };
     });
   }
 
@@ -3001,7 +3052,7 @@ export class BillingService {
       const now = new Date();
       if (claim.attemptId !== null) {
         await tx.update(paystackCancellationAttempts).set({
-          status: success ? "provider_non_renewing" : "manual_review_required",
+          status: success ? "completed" : "manual_review_required",
           providerConfirmedAt: success ? now : null,
           lastCheckedAt: now,
           failureCode: success ? null : reason,
@@ -3510,16 +3561,53 @@ export class BillingService {
     };
   }
 
+  private pendingPaystackIdentityCursor = 0;
+  private pendingPaystackIdentityRetryInFlight = false;
+
+  async retryPendingPaystackIdentities() {
+    if (this.pendingPaystackIdentityRetryInFlight) return;
+    this.pendingPaystackIdentityRetryInFlight = true;
+    try {
+      if (!(await this.getPaystackBillingSchemaReadiness()).ready) return;
+      const batch = await db.select({ id: billingEvents.id, userId: userSubscriptions.userId })
+        .from(billingEvents)
+        .innerJoin(userSubscriptions, and(
+          eq(userSubscriptions.userId, billingEvents.userId),
+          eq(userSubscriptions.status, "active"),
+          isNull(userSubscriptions.cancelledAt),
+          isNull(userSubscriptions.cancellationRequestedAt),
+          sql`${billingEvents.eventData}->>'transactionReference' = ${userSubscriptions.paystackReference}`,
+        ))
+        .where(and(
+          gt(billingEvents.id, this.pendingPaystackIdentityCursor),
+          eq(billingEvents.processed, false),
+          inArray(billingEvents.eventType, [...PAYSTACK_PENDING_IDENTITY_EVENTS]),
+        )).orderBy(asc(billingEvents.id)).limit(5);
+      for (const pending of batch) {
+        this.pendingPaystackIdentityCursor = pending.id;
+        try {
+          await this.completePendingPaystackUpgradeIdentity(pending.userId, pending.id);
+        } catch {
+          log(`Paystack identity recovery retry failed for billing event ${pending.id}`, "billing");
+        }
+      }
+      if (batch.length < 5) this.pendingPaystackIdentityCursor = 0;
+    } finally {
+      this.pendingPaystackIdentityRetryInFlight = false;
+    }
+  }
+
   /**
    * First-purchase or upgrade verification can precede subscription.create and omit SUB_*.
    * Resolve only one exact provider relationship for the paid checkout's plan;
    * retain the old identity snapshot until that relationship is available.
    */
-  async completePendingPaystackUpgradeIdentity(userId: number) {
+  async completePendingPaystackUpgradeIdentity(userId: number, pendingId?: number) {
     await this.requirePaystackBillingSchema();
     const [pending] = await db.select().from(billingEvents).where(and(
       eq(billingEvents.userId, userId),
-      inArray(billingEvents.eventType, ["paystack_replacement_identity_pending", "paystack_upgrade_identity_pending", "paystack_initial_identity_pending"]),
+      inArray(billingEvents.eventType, [...PAYSTACK_PENDING_IDENTITY_EVENTS]),
+      pendingId === undefined ? undefined : eq(billingEvents.id, pendingId),
       eq(billingEvents.processed, false),
     )).orderBy(desc(billingEvents.createdAt)).limit(1);
     if (!pending) return;

@@ -105,7 +105,7 @@ export function createCatchupService(
     const verified = await provider.verify(reference);
     requireGuard(verified.kind === "absent", "reference_already_exists");
     const holdId = await repository.collectionHold(input);
-    const payments = await provider.successfulPayments(subscription.customer.id, local.periodStart);
+    const payments = await provider.successfulPayments(subscription.customer.id, new Date(Math.min(start, invoiceStart)).toISOString());
     // Any same-value successful payment in this period requires review, even if
     // another operator used a different reference. R1 tokenization is excluded.
     requireGuard(!payments.some(payment => payment.amount === local.amount && payment.currency === "ZAR"), "possible_existing_period_payment");

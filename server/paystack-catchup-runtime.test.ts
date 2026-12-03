@@ -1,14 +1,24 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({ events:[] as any[], payments:[] as any[], operations:[] as string[], providerPayment:null as any,
+  invoiceStart:"", ledgerPayment:null as null | { createdAt: string; appearsAt: "preview" | "claim" | "dispatch" },
   verifyResponse:null as null | {status:number;data:any}, verifyThrows:false, cancelAfterClaim:false, nextDate:"2026-09-15T10:00:00.000Z", status:"paused" }));
 const query = vi.hoisted(() => vi.fn(async (sql:string, values:any[] = []) => {
   state.operations.push(sql);
-  if (sql.includes("SELECT s.*")) return {rows:[{id:354,user_id:385,plan_id:2,status:state.status,
+  if (sql.includes("SELECT s.*")) {
+    const ledgerPayment = state.ledgerPayment;
+    const exists = ledgerPayment && (ledgerPayment.appearsAt === "preview"
+      || (ledgerPayment.appearsAt === "claim" && state.operations.includes("BEGIN"))
+      || (ledgerPayment.appearsAt === "dispatch" && state.events.length > 0));
+    const start = sql.includes("created_at>=LEAST(s.next_billing_date, $3::timestamp)") && values[2]
+      ? Math.min(Date.parse(state.nextDate), Date.parse(values[2])) : Date.parse(state.nextDate);
+    return {rows:[{id:354,user_id:385,plan_id:2,status:state.status,
     next_billing_date:new Date(state.nextDate),paystack_customer_code:"CUS_owner",subscription_code:"SUB_owner",
     customer_code:"CUS_owner",plan_code:"PLN_monthly",paystack_plan_code:"PLN_monthly",price:4900,currency:"ZAR",
     billing_period:"monthly",is_active:true,identity_count:1,pending_checkout:false,cancellation:state.cancelAfterClaim && state.events.length > 0,
-    period_payment:state.payments.length>0,subscription_expires_at:null}]};
+    period_payment:state.payments.length > 0 || !!(exists && Date.parse(ledgerPayment.createdAt) >= start),
+    subscription_expires_at:null}]};
+  }
   if(sql.includes("admin_paystack_collection_hold")) return {rows:[{id:2,event_data:{invoiceCode:"INV_test",operator:"test",ticket:"test"}}]};
   if(sql.includes("SELECT a.event_data")) return {rows:state.payments.length && state.events[0]?.processed ? state.events : []};
   if(sql.includes("event_data=event_data ||")) {
@@ -45,6 +55,7 @@ beforeEach(()=>{
   state.verifyResponse=null;state.verifyThrows=false;state.cancelAfterClaim=false;
   state.events=[];state.payments=[];state.operations=[];state.providerPayment=null;
   state.nextDate="2026-09-15T10:00:00.000Z";state.status="paused";
+  state.invoiceStart=state.nextDate;state.ledgerPayment=null;
   process.env.PAYSTACK_ADMIN_CATCHUP_ENABLED="true";process.env.PAYSTACK_ADMIN_CATCHUP_USER_IDS="385";
   process.env.PAYSTACK_SECRET_KEY="sk_test_fake";process.env.NODE_ENV="test";
   vi.stubGlobal("fetch",vi.fn(async(url:string,options:any)=>{
@@ -54,7 +65,7 @@ beforeEach(()=>{
       customer:{id:10,email:"owner@example.com",customer_code:"CUS_owner"},plan:{plan_code:"PLN_monthly",currency:"ZAR",interval:"monthly"},
       authorization:{authorization_code:"AUTH_new",reusable:true,channel:"card"},next_payment_date:"2026-10-15T10:00:00.000Z",
       most_recent_invoice:{domain:"test",customer:10,subscription:20,invoice_code:"INV_test",paid:0,status:"failed",amount:4900,
-        period_start:"2026-09-15T10:00:00.000Z",period_end:"2026-10-15T10:00:00.000Z"}}};
+        period_start:state.invoiceStart,period_end:"2026-10-15T10:00:00.000Z"}}};
     else if(url.includes("/transaction/verify/")) {
       if(state.providerPayment)data={status:true,data:state.providerPayment};
       else if(state.verifyThrows) throw new Error("request timed out");
@@ -90,6 +101,7 @@ describe("catch-up production adapter (mocked provider/database)",()=>{
     const service=await catchupRuntime(input);
     const preview=await service.preview(input);
     const {intent}=JSON.parse(Buffer.from(preview.confirmationToken.split(".")[0],"base64url").toString());
+    if (dispatchState === undefined) delete intent.paymentHistorySince; // Pre-boundary attempt.
     state.events.push({id:1,processed:false,event_data:{reference:intent.reference,intent,dispatchState}});
     const recovery=await service.preview(input);
     const result=await service.execute(input,recovery.confirmationToken,true,17);
@@ -102,6 +114,27 @@ describe("catch-up production adapter (mocked provider/database)",()=>{
     }
     expect(state.operations.filter(value=>value.includes("FETCH POST"))).toHaveLength(0);
   });
+  it.each(["preview", "claim", "dispatch"] as const)(
+    "blocks an earlier local ledger payment at %s even when Paystack history is empty", async appearsAt => {
+      state.invoiceStart = "2026-09-15T09:00:00.000Z";
+      state.ledgerPayment = { createdAt: "2026-09-15T09:30:00.000Z", appearsAt };
+      const service = await catchupRuntime(input);
+      if (appearsAt === "preview") {
+        await expect(service.preview(input)).rejects.toThrow("local_state_not_chargeable");
+      } else {
+        const preview = await service.preview(input);
+        const execution = service.execute(input, preview.confirmationToken, true, 1);
+        if (appearsAt === "claim") {
+          await expect(execution).rejects.toThrow("local_state_changed_before_claim");
+        } else {
+          await expect(execution).resolves.toMatchObject({ outcome: "dispatch_not_authorized" });
+          expect(state.events[0].event_data.dispatchState).toBe("claimed");
+        }
+      }
+      if (appearsAt !== "dispatch") expect(state.events).toHaveLength(0);
+      expect(state.operations.some(operation => operation.includes("FETCH POST"))).toBe(false);
+    },
+  );
   it("blocks dispatch if cancellation appears after the claim",async()=>{
     state.cancelAfterClaim=true;
     const service=await catchupRuntime(input);const preview=await service.preview(input);

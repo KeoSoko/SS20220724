@@ -10,7 +10,7 @@ export const catchupEnabledFor = (userId: number) =>
   process.env.PAYSTACK_ADMIN_CATCHUP_ENABLED === "true"
   && (process.env.PAYSTACK_ADMIN_CATCHUP_USER_IDS ?? "").split(",").map(value => value.trim()).includes(String(userId));
 
-async function readLocal(database: any, input: CatchupInput): Promise<CatchupLocal> {
+async function readLocal(database: any, input: CatchupInput, paymentHistorySince?: string): Promise<CatchupLocal> {
   const result = await database.query(`
     SELECT s.*, p.price, p.currency, p.billing_period, p.paystack_plan_code,
       u.is_active, u.subscription_expires_at, i.subscription_code, i.customer_code, i.plan_code,
@@ -18,11 +18,11 @@ async function readLocal(database: any, input: CatchupInput): Promise<CatchupLoc
       EXISTS(SELECT 1 FROM paystack_checkout_attempts WHERE billing_owner_user_id=s.user_id AND status='pending' AND expires_at>NOW()) AS pending_checkout,
       EXISTS(SELECT 1 FROM paystack_cancellation_attempts WHERE billing_owner_user_id=s.user_id) AS cancellation,
       EXISTS(SELECT 1 FROM payment_transactions WHERE subscription_id=s.id AND platform='paystack' AND status='completed'
-        AND amount=4900 AND created_at>=s.next_billing_date) AS period_payment
+        AND amount=4900 AND created_at>=LEAST(s.next_billing_date, $3::timestamp)) AS period_payment
     FROM user_subscriptions s JOIN users u ON u.id=s.user_id
     JOIN subscription_plans p ON p.id=s.plan_id
     LEFT JOIN paystack_subscription_identities i ON i.user_id=s.user_id AND i.status='active'
-    WHERE s.id=$1 AND s.user_id=$2`, [input.subscriptionId, input.userId]);
+    WHERE s.id=$1 AND s.user_id=$2`, [input.subscriptionId, input.userId, paymentHistorySince ?? null]);
   if (result.rows.length !== 1) throw new Error("canonical_subscription_missing_or_ambiguous");
   const row = result.rows[0];
   if (!row.next_billing_date) throw new Error("billing_period_missing");
@@ -129,7 +129,7 @@ export async function catchupRuntime(input: CatchupInput) {
   }
   const { provider, signingKey } = providerWithStoredCredential();
   return createCatchupService({
-    load: value => readLocal(pool, value),
+    load: (value, paymentHistorySince) => readLocal(pool, value, paymentHistorySince),
     collectionHold: value => collectionHold(pool, value),
     async attempt(reference) {
       const result = await pool.query("SELECT event_data FROM billing_events WHERE event_type=$1 AND event_data->>'reference'=$2", [attemptType, reference]);
@@ -140,8 +140,8 @@ export async function catchupRuntime(input: CatchupInput) {
       return ownerTransaction(intent.userId, async client => {
         const previous = await client.query("SELECT id FROM billing_events WHERE user_id=$1 AND event_type=$2 AND (processed=false OR event_data->>'reference'=$3)", [intent.userId, attemptType, intent.reference]);
         if (previous.rows.length) return false;
-        const fresh = await readLocal(client, input);
-        const { invoiceCode, reference, periodEnd, authorizationHash, emailHash, mode, holdId, ...approvedLocal } = intent;
+        const { invoiceCode, reference, periodEnd, authorizationHash, emailHash, mode, holdId, paymentHistorySince, ...approvedLocal } = intent;
+        const fresh = await readLocal(client, input, paymentHistorySince);
         if (holdId !== await collectionHold(client, input)) throw new Error("collection_hold_changed");
         if (!sameCatchupState(fresh, approvedLocal)) throw new Error("local_state_changed_before_claim");
         await client.query("INSERT INTO billing_events(user_id,event_type,event_data,processed) VALUES($1,$2,$3,false)",
@@ -152,8 +152,8 @@ export async function catchupRuntime(input: CatchupInput) {
     async dispatch(intent, adminId) {
       return ownerTransaction(intent.userId, async client => {
         if (intent.holdId !== await collectionHold(client, input)) throw new Error("collection_hold_changed");
-        const fresh = await readLocal(client, input);
-        const { invoiceCode, reference, periodEnd, authorizationHash, emailHash, mode, holdId, ...approvedLocal } = intent;
+        const { invoiceCode, reference, periodEnd, authorizationHash, emailHash, mode, holdId, paymentHistorySince, ...approvedLocal } = intent;
+        const fresh = await readLocal(client, input, paymentHistorySince);
         if (!sameCatchupState(fresh, approvedLocal)) return false;
         const result = await client.query(`UPDATE billing_events SET event_data=event_data || $4::jsonb
           WHERE user_id=$1 AND event_type=$2 AND event_data->>'reference'=$3 AND processed=false
@@ -184,8 +184,8 @@ export async function catchupRuntime(input: CatchupInput) {
         if (audit.rows[0].processed) return recordedCompletion(client, intent, payment);
         const prior = await client.query("SELECT id FROM payment_transactions WHERE platform='paystack' AND platform_transaction_id=$1", [intent.reference]);
         if (prior.rows.length) return false;
-        const fresh = await readLocal(client, input);
-        const { invoiceCode, reference, periodEnd, authorizationHash, emailHash, mode, holdId, ...approvedLocal } = intent;
+        const { invoiceCode, reference, periodEnd, authorizationHash, emailHash, mode, holdId, paymentHistorySince, ...approvedLocal } = intent;
+        const fresh = await readLocal(client, input, paymentHistorySince);
         if (!sameCatchupState(fresh, approvedLocal) || Date.parse(intent.periodEnd) <= Date.now()) return false;
         if (intent.holdId !== undefined && intent.holdId !== await collectionHold(client, input)) return false;
         const inserted = await client.query(`INSERT INTO payment_transactions

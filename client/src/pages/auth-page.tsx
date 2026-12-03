@@ -65,7 +65,7 @@ export default function AuthPage() {
   const [errorDetails, setErrorDetails] = useState<{
     title: string;
     message: string;
-    type: 'email' | 'username' | 'general' | 'success';
+    type: 'email_conflict' | 'email' | 'username' | 'general' | 'success';
   } | null>(null);
   const getModeFromLocation = (value: string) => {
     try {
@@ -391,7 +391,7 @@ export default function AuthPage() {
       setErrorDetails({
         title: "Cannot create account",
         message: "This email is already in use. Please sign in to your existing account or use a different email address.",
-        type: 'email'
+        type: 'email_conflict'
       });
       setShowErrorDialog(true);
       return;
@@ -422,10 +422,10 @@ export default function AuthPage() {
         setErrorDetails({
           title: "Cannot create account",
           message: "Email already in use",
-          type: 'email'
+          type: 'email_conflict'
         });
         setShowErrorDialog(true);
-      } else if (error.field === 'username') {
+      } else if (error.field === 'username' && error.status === 409) {
         setErrorDetails({
           title: "Cannot create account",
           message: "This username is already taken. Please choose a different username.",
@@ -807,12 +807,18 @@ export default function AuthPage() {
 
           <div className="space-y-3">
             {/* Action buttons based on error type */}
+            {errorDetails?.type === 'email_conflict' && (
+              <Button className="w-full" onClick={() => {
+                setShowErrorDialog(false);
+                setAuthMode("login");
+              }}>Sign in instead</Button>
+            )}
             {errorDetails?.type === 'email' && (
               <div className="flex flex-col gap-2">
                 <Button
                   onClick={() => {
                     setShowErrorDialog(false);
-                    // Could implement resend verification here
+                    setLocation("/verify-email");
                   }}
                   className="w-full"
                   variant="default"

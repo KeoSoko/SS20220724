@@ -175,7 +175,9 @@ app.use((req, res, next) => {
     const duration = Date.now() - start;
     if (path.startsWith("/api")) {
       let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
-      if (capturedJsonResponse) {
+      // Receipt refresh bodies contain private signed access links.
+      const normalizedPath = path.toLowerCase().replace(/\/+$/, "");
+      if (capturedJsonResponse && !normalizedPath.endsWith("/refresh-image-url")) {
         logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
       }
 

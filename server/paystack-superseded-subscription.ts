@@ -7,7 +7,7 @@ export interface TrustedPaystackIdentityForSupersession {
 
 export interface SupersededPaystackSubscriptionReview {
   schemaVersion: 1;
-  reason: "trusted_subscription_replaced_by_different_plan";
+  reason: "trusted_subscription_replaced_by_different_plan" | "trusted_subscription_replaced_by_same_plan";
   billingOwnerUserId: number;
   customerCode: string;
   supersededSubscriptionCode: string;
@@ -22,6 +22,7 @@ export function classifySupersededPaystackSubscription(
   billingOwnerUserId: number,
   previous: TrustedPaystackIdentityForSupersession | null,
   authoritative: TrustedPaystackIdentityForSupersession,
+  allowSamePlanReplacement = false,
 ): SupersededPaystackSubscriptionReview | null {
   if (!previous
     || previous.userId !== billingOwnerUserId
@@ -31,12 +32,13 @@ export function classifySupersededPaystackSubscription(
     || previous.customerCode !== authoritative.customerCode
     || !previous.planCode
     || !authoritative.planCode
-    || previous.planCode === authoritative.planCode) {
+    || (!allowSamePlanReplacement && previous.planCode === authoritative.planCode)) {
     return null;
   }
   return {
     schemaVersion: 1,
-    reason: "trusted_subscription_replaced_by_different_plan",
+    reason: previous.planCode === authoritative.planCode
+      ? "trusted_subscription_replaced_by_same_plan" : "trusted_subscription_replaced_by_different_plan",
     billingOwnerUserId,
     customerCode: authoritative.customerCode,
     supersededSubscriptionCode: previous.subscriptionCode,

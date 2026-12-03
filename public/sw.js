@@ -93,6 +93,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Signed receipt links are ephemeral and private; never persist or replay them.
+  if (/^\/api\/receipts\/[^/]+\/refresh-image-url$/.test(url.pathname)) {
+    return;
+  }
+
   if (CRITICAL_API_PATHS.some(path => url.pathname.startsWith(path))) {
     return;
   }

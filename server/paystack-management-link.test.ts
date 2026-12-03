@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({
   identity: null as any,
   events: [] as any[],
+  confirmedRetirements: [] as any[],
 }));
 
 vi.mock("./storage", () => ({
@@ -34,13 +35,14 @@ vi.mock("./db", () => ({
     },
     transaction: async (callback: (tx: any) => Promise<any>) => callback({
       execute: vi.fn().mockResolvedValue({}),
-      select: () => {
+      select: (fields?: unknown) => {
         const chain: any = {
           from: () => chain,
           where: () => chain,
           orderBy: () => chain,
           limit: () => chain,
           for: async () => state.identity ? [state.identity] : [],
+          then: (resolve: (rows: unknown[]) => void) => resolve(fields ? state.confirmedRetirements : []),
         };
         return chain;
       },
@@ -106,6 +108,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   state.identity = identity;
   state.events.length = 0;
+  state.confirmedRetirements.length = 0;
   process.env.PAYSTACK_SECRET_KEY = "test_key";
   vi.mocked(storage.getUserSubscription).mockResolvedValue(localSubscription as any);
   vi.mocked(storage.getSubscriptionPlan).mockResolvedValue({
@@ -115,6 +118,56 @@ beforeEach(() => {
 });
 
 describe("Paystack hosted subscription management", () => {
+  it.each([
+    { status: "trial" },
+    { status: "cancelled" },
+    { cancellationRequestedAt: new Date() },
+    { cancelledAt: new Date() },
+    { googlePlayPurchaseToken: "play-token" },
+    { appleOriginalTransactionId: "apple-id" },
+  ])("rejects non-manageable local subscriptions before provider access %#", async (overrides) => {
+    vi.mocked(storage.getUserSubscription).mockResolvedValue({ ...localSubscription, ...overrides } as any);
+    const provider = providerFor({});
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    const service = new BillingService();
+    (service as any).paystack = provider;
+    expect(await service.createPaystackSubscriptionManagementLink(42)).toEqual({
+      outcome: "manual_review_required", reason: "subscription_not_manageable",
+    });
+    expect(provider.subscription.get).not.toHaveBeenCalled();
+    expect(provider.subscription.create).not.toHaveBeenCalled();
+    expect(provider.transaction.charge).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+  it("returns a hosted link for a healthy active subscription so the customer can change cards proactively", async () => {
+    const provider = providerFor({
+      subscription_code: "SUB_owner",
+      customer: { customer_code: "CUS_owner" },
+      plan: { plan_code: "PLN_monthly" },
+      status: "active",
+      authorization: { authorization_code: "AUTH_current", reusable: true },
+    });
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      status: true,
+      data: { link: "https://paystack.com/manage/subscriptions/SUB_owner?subscription_token=healthy-token" },
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+    const service = new BillingService();
+    (service as any).paystack = provider;
+
+    await expect(service.createPaystackSubscriptionManagementLink(42)).resolves.toEqual({
+      outcome: "ready",
+      url: "https://paystack.com/manage/subscriptions/SUB_owner?subscription_token=healthy-token",
+    });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "https://api.paystack.co/subscription/SUB_owner/manage/link",
+      expect.objectContaining({ method: "GET" }),
+    );
+    expect(provider.subscription.create).not.toHaveBeenCalled();
+    expect(provider.transaction.charge).not.toHaveBeenCalled();
+  });
+
   it("allows a paused renewal to update a reusable card instead of claiming renewal is healthy", async () => {
     vi.mocked(storage.getUserSubscription).mockResolvedValue({
       ...localSubscription, status: "paused",
@@ -226,6 +279,31 @@ describe("Paystack hosted subscription management", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(provider.subscription.create).not.toHaveBeenCalled();
     expect(provider.transaction.charge).not.toHaveBeenCalled();
+  });
+
+  it("allows card management when the only other subscription is a confirmed non-renewing predecessor", async () => {
+    const current = {
+      subscription_code: "SUB_owner", status: "active",
+      customer: { customer_code: "CUS_owner" }, plan: { plan_code: "PLN_monthly" },
+    };
+    const predecessor = { ...current, subscription_code: "SUB_old", status: "non-renewing" };
+    const provider = providerFor(current, [current, predecessor], { SUB_old: predecessor });
+    const link = "https://paystack.com/manage/subscriptions/SUB_owner?subscription_token=test";
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: true, data: { link } })));
+    vi.stubGlobal("fetch", fetchSpy);
+    const service = new BillingService();
+    (service as any).paystack = provider;
+
+    await expect(service.createPaystackSubscriptionManagementLink(42)).resolves.toMatchObject({
+      outcome: "manual_review_required", reason: "provider_subscription_relationship_ambiguous",
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    state.confirmedRetirements.push({ eventData: { supersededSubscriptionCode: "SUB_old" } });
+    await expect(service.createPaystackSubscriptionManagementLink(42)).resolves.toEqual({ outcome: "ready", url: link });
+    expect(fetchSpy).toHaveBeenCalledExactlyOnceWith(
+      "https://api.paystack.co/subscription/SUB_owner/manage/link", expect.objectContaining({ method: "GET" }),
+    );
   });
 
   it.each([

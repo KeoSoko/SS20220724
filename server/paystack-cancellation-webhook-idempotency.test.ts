@@ -191,19 +191,21 @@ describe("Paystack cancellation lifecycle webhook idempotency", () => {
     expect(harness.transitionMutation).not.toHaveBeenCalled();
   });
 
-  it("keeps signature validation and exact identity checks before the 200 acknowledgement", () => {
+  it("checks the signature and persists the event before acknowledging and waking the worker", () => {
     const routes = readFileSync(new URL("./routes.ts", import.meta.url), "utf8");
     const webhook = routes.slice(
       routes.indexOf('app.post("/api/billing/paystack/webhook"'),
       routes.indexOf('app.post("/api/billing/verify-subscription"'),
     );
     const signatureCheck = webhook.indexOf("if (!signatureIsValid)");
-    const acknowledgement = webhook.indexOf("res.status(200).json({ status: 'success' })");
-    const dispatch = webhook.indexOf("await dispatchPaystackWebhookEvent(event, data)");
+    const persist = webhook.indexOf("await billingService.enqueuePaystackWebhook");
+    const acknowledgement = webhook.indexOf("res.status(200)");
+    const wakeWorker = webhook.indexOf("scheduleDeferredPaystackWebhookReplay()");
 
     expect(signatureCheck).toBeGreaterThanOrEqual(0);
-    expect(signatureCheck).toBeLessThan(acknowledgement);
-    expect(acknowledgement).toBeLessThan(dispatch);
+    expect(signatureCheck).toBeLessThan(persist);
+    expect(persist).toBeLessThan(acknowledgement);
+    expect(acknowledgement).toBeLessThan(wakeWorker);
   });
 
   it.each([

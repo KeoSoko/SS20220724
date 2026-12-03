@@ -9,6 +9,12 @@ Before removing release-excluded originals, preserve them in a private bucket, d
 
 **How to apply:** Treat storage verification as a prerequisite to local cleanup. Do not expose archive contents or issue public links; preserve unrelated branches and working changes.
 
+Do not exclude checked-in receipt images merely because they are uploads. Check exact filenames against production references first, and retain referenced files in the deployed source until a separately authorized storage/reference migration is verified.
+
+**Why:** Production receipts still referenced some checked-in local images. A private preservation archive protects their bytes but is not a replacement for the application's existing image URLs.
+
+**How to apply:** Separate unreferenced packaging artifacts from runtime-required images. Do not treat successful archive verification as proof that removing files preserves customer access.
+
 For operator storage operations, prefer the official Replit storage SDK over adapting the application's existing Google API authentication client. Verify the actual download return shape, not only its declared type.
 
 **Why:** The existing Google authentication transport failed parsing the local credential/token responses. The official storage SDK worked, but its bytes-download method returned a buffer tuple despite its documented buffer return type.

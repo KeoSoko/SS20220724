@@ -32,8 +32,16 @@ On `payment_and_access_applied`, independently verify the payment record, paused
 
 ## Failure/recovery
 
-- A claimed intent can **never** submit another charge, even after a timeout, crash, card decline, or settlement failure.
-- `charge_result_unknown`: verify the stable reference. Do not use a different reference or blindly retry. An absent reference after a committed claim remains manual review: the server cannot distinguish a crash-before-charge from an in-flight provider request.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:761920860ed7dc12cf3057cf71f166fa61237f8c92dd6944cf22d793cb39c493 -->
+
+- Before preview, coordinate an exclusive collection freeze for the **whole billing owner** across operators, dashboard/manual charges, checkout links and scheduled provider collections. If another collection cannot be excluded, stop. Record the freeze using a named database login and `npx tsx scripts/paystack-collection-hold.ts place OWNER_ID INVOICE_CODE CHANGE_TICKET`. The tool records the external freeze; it cannot pause Paystack. Keep it in effect until reconciliation completes.
+- Open attempts block later invoices for the same owner. A confirmed verification of a claim that never reached dispatch atomically retires it as unsent and records the admin. Cancellation before dispatch also retires it. The same invoice reference stays reserved permanently. On a deadline miss the dispatching worker records that no charge was sent.
+- After dispatch (including legacy attempts without dispatch state), recovery is verification only. A timeout, absent reference or crash is not evidence of nonpayment. Keep the hold, verify the original reference, and escalate unresolved or definitively failed payments to billing support for audited manual reconciliation. Never reset or delete the claim. Post-dispatch cancellation is flagged for manual review; do not recollect to complete it.
+- After verified reconciliation or an audited unsent outcome, release the freeze with `npx tsx scripts/paystack-collection-hold.ts release OWNER_ID INVOICE_CODE CHANGE_TICKET`. Release refuses unresolved attempts. A hold placed for a preview that did not claim can also be released; old tokens cannot dispatch against a replacement hold.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - `payment_not_successful`: no access is granted. Review with the customer; no automatic alternative checkout is created.
 - `payment_received_settlement_review_required`: money was received but local state changed. Do not recollect. Investigate state and use an approved reconciliation operation.
 - To recover after a network/database failure, preview again. `verify_previous_attempt_only` produces a fresh token. Execute only verifies/settles the original attempt; it cannot charge again.

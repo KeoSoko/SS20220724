@@ -4,6 +4,7 @@ const state = vi.hoisted(() => ({
   attempts: [] as any[],
   subscription: null as any,
   inserts: 0,
+  collectionHold: false,
   activeIdentity: null as any,
   queue: Promise.resolve() as Promise<void>,
   nextId: 1,
@@ -30,7 +31,7 @@ vi.mock("./db", () => {
   function createTx() {
     let selectOrdinal = 0;
     return {
-      execute: vi.fn().mockResolvedValue({}),
+      execute: vi.fn(async (statement: any) => ({ rows: state.collectionHold && JSON.stringify(statement).includes("admin_paystack_collection_hold") ? [{ id: 1 }] : [] })),
       select: () => {
         selectOrdinal += 1;
         let fromTable: any;
@@ -140,6 +141,7 @@ beforeEach(() => {
   state.attempts.length = 0;
   state.subscription = null;
   state.inserts = 0;
+  state.collectionHold = false;
   state.activeIdentity = null;
   state.queue = Promise.resolve();
   state.nextId = 1;
@@ -151,6 +153,12 @@ beforeEach(() => {
 });
 
 describe("server-owned Paystack checkout attempts", () => {
+  it("blocks competing checkout while an operator holds collection", async () => {
+    state.collectionHold = true;
+    expect(await new BillingService().createOrReusePaystackCheckoutAttempt(checkoutInput()))
+      .toEqual({outcome:"checkout_blocked",reason:"operator_collection_hold"});
+    expect(state.inserts).toBe(0);
+  });
   it("serializes simultaneous browser sessions into one attempt and one reference", async () => {
     const service = new BillingService();
     const results = await Promise.all(

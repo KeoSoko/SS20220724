@@ -4466,6 +4466,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       let attemptResult = await billingService.createOrReusePaystackCheckoutAttempt(checkoutAttemptInput);
 
       if (attemptResult.outcome === "checkout_blocked") {
+        if (attemptResult.reason === "operator_collection_hold") {
+          return res.status(409).json({ code: attemptResult.reason, error: "Billing is under review. No new payment has been started." });
+        }
         const isRenewalRecovery = attemptResult.reason === "renewal_recovery_required";
         const relationshipAvailable = attemptResult.reason === "renewal_relationship_available";
         const planMismatch = attemptResult.reason === "renewal_recovery_plan_mismatch";

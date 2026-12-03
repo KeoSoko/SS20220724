@@ -12,7 +12,7 @@ interface Preview {
   recurringSubscriptionMutation: string; confirmationToken: string;
 }
 
-export function AdminCatchupPanel() {
+export function AdminCatchupPanel({ onSettled }: { onSettled: () => void }) {
   const [userId, setUserId] = useState("");
   const [subscriptionId, setSubscriptionId] = useState("");
   const [invoiceCode, setInvoiceCode] = useState("");
@@ -56,6 +56,7 @@ export function AdminCatchupPanel() {
         confirmationToken: approved.confirmationToken, confirmed: true,
       });
       const result = await response.json();
+      if (result.outcome === "payment_and_access_applied") onSettled();
       setMessage(result.outcome === "payment_and_access_applied"
         ? `Payment verified and access reconciled. Reference: ${approved.reference}`
         : `Not confirmed settled: ${result.outcome ?? "unknown result"}. Reference: ${approved.reference}. Do not initiate another charge; request a fresh preview for verification or contact support.`);
@@ -82,7 +83,7 @@ export function AdminCatchupPanel() {
     </div>}
     <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}><AlertDialogContent>
       <AlertDialogHeader><AlertDialogTitle>{preview?.outcome === "verify_previous_attempt_only" ? "Verify existing attempt?" : `Confirm one ${preview?.mode.toUpperCase()} R49 charge?`}</AlertDialogTitle>
-        <AlertDialogDescription>User #{preview?.userId}, local subscription #{preview?.subscriptionId}, invoice {preview?.invoiceCode}. {preview?.outcome === "verify_previous_attempt_only" ? "This only verifies/reconciles the existing attempt." : "This submits a live or test charge according to the server credential. Confirm only after reviewing the customer and invoice."} The recurring subscription will not be modified.</AlertDialogDescription></AlertDialogHeader>
+        <AlertDialogDescription>User #{preview?.userId}, local subscription #{preview?.subscriptionId}, invoice {preview?.invoiceCode}. {preview?.outcome === "verify_previous_attempt_only" ? "This retires a claim that has not dispatched, or verifies and reconciles a dispatched payment." : "This submits a live or test charge according to the server credential. Confirm only after reviewing the customer and invoice."} The recurring subscription will not be modified.</AlertDialogDescription></AlertDialogHeader>
       <AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><Button disabled={!fresh || busy} onClick={execute}>{preview?.outcome === "verify_previous_attempt_only" ? "Confirm verification only" : "Confirm R49 charge"}</Button></AlertDialogFooter>
     </AlertDialogContent></AlertDialog>
   </CardContent></Card>;

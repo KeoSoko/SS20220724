@@ -1,7 +1,9 @@
+import { complimentaryTimestamp } from "../shared/complimentary-expiry";
+
 // An audited access overlay, NOT a payment or subscription-state transition.
 export const complimentaryEventType = "admin_complimentary_access_granted";
 export function validateComplimentaryInput(body: any, now = Date.now()) {
-  const expiry = typeof body?.expiresAt === "string" ? Date.parse(body.expiresAt) : NaN;
+  const expiry = complimentaryTimestamp(body?.expiresAt);
   if (!Number.isSafeInteger(body?.subscriptionId) || body.subscriptionId <= 0
     || !Number.isFinite(expiry) || expiry <= now || expiry > now + 90 * 86400000
     || typeof body?.reason !== "string" || body.reason.trim().length < 10 || body.reason.length > 500

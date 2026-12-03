@@ -13,10 +13,11 @@ export interface CatchupLocal {
 }
 export interface CatchupIntent extends CatchupLocal {
   invoiceCode: string; reference: string; periodEnd: string; authorizationHash: string;
+  paymentHistorySince?: string; // Older attempts used the local period start.
   emailHash: string; mode: string; holdId?: number; // Older verification-only intents predate collection holds.
 }
 export interface CatchupRepository {
-  load(input: CatchupInput): Promise<CatchupLocal>;
+  load(input: CatchupInput, paymentHistorySince?: string): Promise<CatchupLocal>;
   attempt(reference: string): Promise<CatchupIntent | null>;
   // Must commit this claim BEFORE contacting the charge API. Concurrent claims
   // and all claims for the same owner are serialized with the billing lock.
@@ -105,12 +106,18 @@ export function createCatchupService(
     const verified = await provider.verify(reference);
     requireGuard(verified.kind === "absent", "reference_already_exists");
     const holdId = await repository.collectionHold(input);
-    const payments = await provider.successfulPayments(subscription.customer.id, local.periodStart);
+    const paymentHistorySince = new Date(Math.min(start, invoiceStart)).toISOString();
+    if (invoiceStart < start) {
+      const checkedLocal = await repository.load(input, paymentHistorySince);
+      requireGuard(!checkedLocal.blocked, "local_state_not_chargeable");
+      requireGuard(sameCatchupState(checkedLocal, local), "local_state_changed_during_assessment");
+    }
+    const payments = await provider.successfulPayments(subscription.customer.id, paymentHistorySince);
     // Any same-value successful payment in this period requires review, even if
     // another operator used a different reference. R1 tokenization is excluded.
     requireGuard(!payments.some(payment => payment.amount === local.amount && payment.currency === "ZAR"), "possible_existing_period_payment");
     const intent: CatchupIntent = {
-      ...local, holdId, invoiceCode: input.invoiceCode, reference,
+      ...local, holdId, invoiceCode: input.invoiceCode, reference, paymentHistorySince,
       periodEnd: new Date(end).toISOString(), authorizationHash: hash(authorization.authorization_code),
       emailHash: hash(email), mode: provider.mode,
     };

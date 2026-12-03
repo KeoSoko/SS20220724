@@ -489,12 +489,6 @@ async function handlePaystackSubscriptionDisable(data: any) {
     const lifecycle = await resolveActivePaystackLifecycleUser(data, 'subscription.disable');
     if (!lifecycle) return;
     const { user, subscriptionCode, customerCode } = lifecycle;
-    const lifecycleContext = {
-      expectedSubscriptionCode: subscriptionCode!,
-      expectedCustomerCode: customerCode!,
-      source: "subscription.disable" as const,
-    };
-
     const confirmation = await billingService.confirmPaystackCancellationLifecycle({
       userId: user.id,
       subscriptionCode: subscriptionCode!,
@@ -503,30 +497,13 @@ async function handlePaystackSubscriptionDisable(data: any) {
     });
     if (confirmation.outcome !== "confirmed" || confirmation.transition !== "applied") return;
 
-    // Mark as cancelled but keep access until next_billing_date (user already paid for this period)
-    const subscription = await billingService.getUserSubscription(user.id);
-    if (subscription && subscription.nextBillingDate && new Date(subscription.nextBillingDate) > new Date()) {
-      const updated = await billingService.markSubscriptionNotRenewing(user.id, lifecycleContext);
-      if (!updated) return;
-      log(`Subscription marked as cancelled for user ${user.id} - access continues until ${updated.nextBillingDate}`, 'billing');
-      
-      await billingService.recordBillingEvent(user.id, 'subscription_disable_graceful', {
-        subscription_code: data.subscription_code,
-        accessUntil: updated.nextBillingDate,
-      });
-    } else {
-      const cancelled = await billingService.cancelSubscription(user.id, lifecycleContext);
-      if (!cancelled) return;
-      log(`Subscription cancelled immediately for user ${user.id} (no remaining paid period)`, 'billing');
-    }
-
     // Notify admin
     const adminEmail = process.env.ADMIN_EMAIL || 'support@simpleslips.co.za';
     if (emailService) {
       await emailService.sendEmail(
         adminEmail,
         `⚠️ Subscription Disabled: ${user.username}`,
-        `User ${user.username} (${user.email}) subscription was disabled on Paystack.\nSubscription code: ${data.subscription_code}\nAccess continues until: ${subscription?.nextBillingDate || 'immediately cancelled'}`
+        `User ${user.username} (${user.email}) subscription was disabled on Paystack.\nSubscription code: ${data.subscription_code}\nAccess continues until: ${confirmation.accessUntil || 'immediately cancelled'}`
       );
     }
   } catch (error) {
@@ -551,32 +528,13 @@ async function handlePaystackSubscriptionNotRenew(data: any) {
     });
     if (confirmation.outcome !== "confirmed" || confirmation.transition !== "applied") return;
 
-    // User cancelled - mark cancelledAt but keep status active until billing period ends
-    const subscription = await billingService.getUserSubscription(user.id);
-    if (subscription) {
-      const updated = await billingService.markSubscriptionNotRenewing(user.id, {
-        expectedSubscriptionCode: subscriptionCode!,
-        expectedCustomerCode: customerCode!,
-        source: "subscription.not_renew",
-      });
-      if (!updated) return;
-      log(`Subscription set to not renew for user ${user.id} (${user.username}) - access until ${updated.nextBillingDate}`, 'billing');
-      
-      await billingService.recordBillingEvent(user.id, 'subscription_not_renewing', {
-        subscription_code: data.subscription_code,
-        accessUntil: updated.nextBillingDate,
-        username: user.username,
-        email: user.email,
-      });
-    }
-
     // Notify admin about cancellation
     const adminEmail = process.env.ADMIN_EMAIL || 'support@simpleslips.co.za';
     if (emailService) {
       await emailService.sendEmail(
         adminEmail,
         `⚠️ User Cancelled: ${user.username} won't renew`,
-        `User ${user.username} (${user.email}) has cancelled their subscription.\nThey will keep access until: ${subscription?.nextBillingDate || 'unknown'}\nSubscription code: ${data.subscription_code}\n\nView in Command Center to follow up.`
+        `User ${user.username} (${user.email}) has cancelled their subscription.\nThey will keep access until: ${confirmation.accessUntil || 'unknown'}\nSubscription code: ${data.subscription_code}\n\nView in Command Center to follow up.`
       );
     }
   } catch (error) {
@@ -865,8 +823,19 @@ function startDeferredPaystackWebhookReplay(): void {
 
 let deferredPaystackReplayTimer: ReturnType<typeof setInterval> | null = null;
 
+let pendingPaystackIdentityRetryTimer: ReturnType<typeof setInterval> | null = null;
+
 export function startDeferredPaystackWebhookReplayWorker(): void {
   startDeferredPaystackWebhookReplay();
+  if (pendingPaystackIdentityRetryTimer) return;
+  const retryPendingIdentities = () => {
+    void billingService.retryPendingPaystackIdentities().catch(() => {
+      log("Paystack identity recovery worker failed", "billing");
+    });
+  };
+  retryPendingIdentities();
+  pendingPaystackIdentityRetryTimer = setInterval(retryPendingIdentities, 60_000);
+  pendingPaystackIdentityRetryTimer.unref?.();
 }
 
 // Security validation utilities

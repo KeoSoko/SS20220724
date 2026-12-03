@@ -128,7 +128,9 @@ describe("superseded subscription provider retirement", () => {
     expect(await h.service.retireVerifiedSupersededSubscription(7, "SUB_team"))
       .toEqual({ outcome: "retired", providerMutation: "subscription_disable" });
     expect(h.disable).toHaveBeenCalledExactlyOnceWith({ code: "SUB_old", token: "test-only-email-token" });
-    expect(h.getAttempt().providerConfirmedAt).toBeInstanceOf(Date);
+    expect(h.getAttempt()).toMatchObject({
+      status: "completed", subscriptionCode: "SUB_old", providerConfirmedAt: expect.any(Date),
+    });
     expect(h.review.processed).toBe(true);
     expect(await h.service.retireVerifiedSupersededSubscription(7, "SUB_team"))
       .toEqual({ outcome: "not_required", providerMutation: "none" });
@@ -315,7 +317,7 @@ function pendingIdentityHarness(initialPurchase = false) {
       update: () => ({ set: (input: any) => ({ where: async () => Object.assign(pending, input) }) }),
     });
   });
-  const service = Object.create(BillingService.prototype) as BillingService;
+  const service = new BillingService();
   const payment: any = {
     id: 1234, reference: "ss_srv_paid_upgrade", status: "success",
     customer: { customer_code: "CUS_owner", email: "owner@example.com" },
@@ -373,6 +375,31 @@ describe("checkout settlement before subscription.create", () => {
       expect(h.retire).not.toHaveBeenCalled();
     },
   );
+
+  it("retries a durable pending identity once provider evidence arrives without another webhook", async () => {
+    const h = pendingIdentityHarness(true);
+    h.inspection.available = false;
+    await h.service.completePendingPaystackUpgradeIdentity(7);
+    expect(h.pending.processed).toBe(false);
+    h.inspection.available = true;
+
+    const selectPendingBatch = {
+      from: () => selectPendingBatch,
+      innerJoin: () => selectPendingBatch,
+      where: () => selectPendingBatch,
+      orderBy: () => selectPendingBatch,
+      limit: async () => h.pending.processed ? [] : [{ id: h.pending.id, userId: 7 }],
+    };
+    const pendingQuery = vi.mocked(db.select).getMockImplementation()!;
+    vi.mocked(db.select).mockImplementation((fields?: any) =>
+      fields ? selectPendingBatch as any : (pendingQuery as any)());
+
+    await h.service.retryPendingPaystackIdentities();
+    await h.service.retryPendingPaystackIdentities();
+
+    expect(h.pending.processed).toBe(true);
+    expect(h.record).toHaveBeenCalledTimes(1);
+  });
 
   it("promotes an early unresolved subscription.create only after exact paid-invoice linkage, once", async () => {
     const h = pendingIdentityHarness();

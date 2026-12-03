@@ -27,7 +27,7 @@ function fixture() {
   };
   const provider = {
     mode:"test" as const, subscription:vi.fn(async () => subscription), verify:vi.fn(async () => verification),
-    successfulPayments:vi.fn(async () => [] as any[]),
+    successfulPayments:vi.fn(async (_customerId: number, _since: string) => [] as any[]),
     charge:vi.fn(async (_body:Record<string,unknown>) => { verification={kind:"present",data:payment}; }),
   };
   const service = createCatchupService(repository,provider,"signing-key",() => clock);
@@ -81,6 +81,19 @@ describe("guarded Paystack renewal catch-up", () => {
     await expect(f.service.preview(input)).resolves.toMatchObject({outcome:"ready_for_confirmation"});
     f.provider.successfulPayments.mockResolvedValue([{amount:4900,currency:"ZAR"}]);
     await expect(f.service.preview(input)).rejects.toThrow("possible_existing_period_payment");
+  });
+  it("blocks a payment between the earlier invoice start and the local period start", async () => {
+    const f = fixture();
+    const invoiceStart = new Date(Date.parse(f.local.periodStart) - 60 * 60_000);
+    const paidAt = invoiceStart.getTime() + 30 * 60_000;
+    f.subscription.most_recent_invoice.period_start = invoiceStart.toISOString();
+    const preview = await f.service.preview(input);
+    f.provider.successfulPayments.mockImplementation(async (_customerId, since) =>
+      paidAt >= Date.parse(since) ? [{ amount: 4900, currency: "ZAR" }] : []);
+    await expect(f.service.execute(input, preview.confirmationToken, true, 1))
+      .rejects.toThrow("possible_existing_period_payment");
+    expect(f.repository.claim).not.toHaveBeenCalled();
+    expect(f.provider.charge).not.toHaveBeenCalled();
   });
   it("does not treat a failed provider lookup as an absent reference",async()=>{
     const f=fixture(); f.provider.verify.mockRejectedValue(new Error("timeout"));

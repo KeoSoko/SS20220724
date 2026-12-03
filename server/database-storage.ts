@@ -1070,6 +1070,17 @@ export class DatabaseStorage implements IStorage {
       .set({ isRevoked: true })
       .where(eq(authTokens.id, tokenId));
   }
+
+  async renewAuthToken(userId: number, tokenValue: string, expiresInDays: number): Promise<boolean> {
+    const now = new Date();
+    const expiry = new Date(now.getTime() + expiresInDays * 24 * 60 * 60 * 1000);
+    const updated = await db.update(authTokens)
+      .set({ expiresAt: sql`greatest(${authTokens.expiresAt}, ${expiry})` })
+      .where(and(eq(authTokens.userId, userId), eq(authTokens.token, tokenValue),
+        eq(authTokens.isRevoked, false), gte(authTokens.expiresAt, now)))
+      .returning({ id: authTokens.id });
+    return updated.length > 0;
+  }
   
   async cleanupExpiredTokens(): Promise<number> {
     const result = await db.delete(authTokens)

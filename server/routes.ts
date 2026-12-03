@@ -1,3 +1,4 @@
+import { createLocalReceiptImageHandler } from "./local-receipt-image";
 import type { Express, Request, Response, NextFunction } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
@@ -2433,9 +2434,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Validate and parse receipt ID
       const receiptId = validateReceiptId(req.params.id);
       
-      // Debug logging for receipt updates
-      log(`[PATCH receipt ${receiptId}] Request body: ${JSON.stringify(req.body)}`, 'debug');
-
       const userId = getUserId(req);
 
       // Verify receipt exists and belongs to user
@@ -2445,6 +2443,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Validate update data
       const updateData = { ...req.body };
+      // The attachment route generates these references after storing the file.
+      // Ordinary edits must not be able to point at an existing image.
+      if (['blobUrl', 'blobName', 'imageData'].some(field => Object.hasOwn(updateData, field))) {
+        return res.status(400).json({ error: "Use the receipt image attachment endpoint to change the image" });
+      }
 
       if ('storeName' in updateData) {
         const sanitizedStoreName = sanitizeString(updateData.storeName || '');
@@ -3245,6 +3248,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(500).json({ error: "Failed to refresh image URL" });
     }
   });
+
+  app.post("/api/receipts/:id/local-image",
+    requireWorkspaceRole("owner", "editor", "viewer"),
+    createLocalReceiptImageHandler(
+      req => isAuthenticated(req) ? getUserId(req) : undefined,
+      id => storage.getReceipt(id),
+    ),
+  );
 
   // Proxy endpoint to fetch image data (bypasses CORS for PDF export)
   app.get("/api/receipts/:id/image-data", requireWorkspaceRole("owner", "editor", "viewer"), async (req, res) => {

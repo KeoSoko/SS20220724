@@ -81,6 +81,7 @@ export interface IStorage {
   // Auth token methods
   createAuthToken?(userId: number, expiresInDays?: number, tokenValue?: string): Promise<AuthToken>;
   getAuthTokenByToken?(token: string): Promise<AuthToken | undefined>;
+  renewAuthToken?(userId: number, token: string, expiresInDays: number): Promise<boolean>;
   revokeAuthToken?(tokenId: string): Promise<void>;
   cleanupExpiredTokens?(): Promise<number>;
   getActiveSessionCount?(userId: number): Promise<number>;
@@ -726,6 +727,15 @@ export class MemStorage implements IStorage {
       tokenToRevoke.isRevoked = true;
       this.authTokens.set(tokenToRevoke.token, tokenToRevoke);
     }
+  }
+
+  async renewAuthToken(userId: number, tokenValue: string, expiresInDays: number): Promise<boolean> {
+    const token = this.authTokens.get(tokenValue);
+    const now = new Date();
+    if (!token || token.userId !== userId || token.isRevoked || token.expiresAt <= now) return false;
+    const expiry = new Date(now.getTime() + expiresInDays * 24 * 60 * 60 * 1000);
+    if (expiry > token.expiresAt) token.expiresAt = expiry;
+    return true;
   }
   
   async cleanupExpiredTokens(): Promise<number> {

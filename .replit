@@ -8,7 +8,8 @@ channel = "stable-24_05"
 [deployment]
 deploymentTarget = "cloudrun"
 run = ["sh", "-c", "NODE_ENV=production node dist/index.js"]
-build = ["sh", "-c", "npm run build"]
+# The publishing workspace must not contain local diagnostics or database fixtures.
+build = ["sh", "-c", "if [ -e ./generated-artifacts ] || [ -L ./generated-artifacts ]; then echo 'Publishing blocked: generated-artifacts is present. Use a clean publishing workspace.' >&2; exit 1; fi; exec npm run build"]
 
 [[ports]]
 localPort = 5000
@@ -87,3 +88,6 @@ PAYSTACK_AUTOMATIC_LEGACY_RENEWAL_SETTLEMENT_ENABLED = "true"
 [postMerge]
 path = "scripts/post-merge.sh"
 timeoutMs = 180000
+
+[objectStorage]
+defaultBucketID = "replit-objstore-929ced11-a0e8-4077-95e3-83abc33fdb86"

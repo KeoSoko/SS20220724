@@ -87,6 +87,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
 
   if (!url.protocol.startsWith('http')) return;
+  if (url.origin === self.location.origin && /^\/uploads\/receipts(?:\/|$)/i.test(url.pathname)) return;
 
   if (request.method !== 'GET') {
     return;

@@ -1,3 +1,4 @@
+import { readLocalReceiptImage } from "./local-receipt-image";
 import { jsPDF } from 'jspdf';
 import { Receipt } from '@shared/schema';
 import { format, isValid } from 'date-fns';
@@ -82,36 +83,17 @@ export async function exportToPDF(receipt: Receipt) {
       if (receipt.imageData) {
         // Base64 image data stored directly in database
         imageData = receipt.imageData;
-      } else if (receipt.blobUrl && receipt.blobUrl.startsWith('/uploads/')) {
+      } else if (receipt.blobUrl && receipt.blobUrl.startsWith('/uploads/receipts/')) {
         // Local file storage - fetch from server
         try {
-          const response = await fetch(receipt.blobUrl);
-          if (response.ok) {
-            const blob = await response.blob();
-            console.log('Local image blob type:', blob.type, 'size:', blob.size);
-            
-            // Convert blob to base64
-            const base64 = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onloadend = () => {
-                try {
-                  const result = reader.result as string;
-                  if (result && result.includes(',')) {
-                    imageData = result; // Keep full data URL
-                    resolve(result.split(',')[1]); // Remove data URL prefix
-                  } else {
-                    reject(new Error('Invalid file reader result'));
-                  }
-                } catch (error) {
-                  reject(error);
-                }
-              };
-              reader.onerror = () => reject(new Error('Failed to read file'));
-              reader.readAsDataURL(blob);
-            });
-            
-            imageData = `data:${blob.type};base64,${base64}`;
-          }
+          const blob = await readLocalReceiptImage(receipt.id);
+          imageData = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => typeof reader.result === 'string'
+              ? resolve(reader.result) : reject(new Error('Invalid file reader result'));
+            reader.onerror = () => reject(new Error('Failed to read file'));
+            reader.readAsDataURL(blob);
+          });
         } catch (localError) {
           console.error('Failed to fetch local image:', localError);
         }

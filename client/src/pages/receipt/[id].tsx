@@ -157,7 +157,7 @@ export default function ReceiptDetail() {
         imageData: optimized.dataUrl,
       });
       const attachData = await attachRes.json();
-      attachmentController.replace(attachData.imageUrl || optimized.dataUrl);
+      attachmentController.replace(attachData.imageUrl?.startsWith("/uploads/receipts/") ? optimized.dataUrl : attachData.imageUrl || optimized.dataUrl);
       queryClient.invalidateQueries({ queryKey: [`/api/receipts/${id}`] });
       toast({ title: "Image updated", description: "Receipt image has been saved." });
     } catch (error) {
@@ -175,6 +175,7 @@ export default function ReceiptDetail() {
   });
   const image = useReceiptImage(receiptId, receipt);
   const imageUrl = image.url;
+  const isPdfImage = image.isLocalPdf || imageUrl?.includes(".pdf") || imageUrl?.includes("application/pdf");
   const isRefreshingImage = image.phase === "refreshing";
 
   const isEmailBodyReceipt = receipt?.source === 'email';
@@ -1028,7 +1029,7 @@ export default function ReceiptDetail() {
                   Download Original Email
                 </Button>
               )}
-              {imageUrl && (imageUrl.includes('.pdf') || imageUrl.includes('application/pdf')) && (
+              {imageUrl && isPdfImage && (
                 <a
                   href={imageUrl}
                   target="_blank"
@@ -1040,7 +1041,7 @@ export default function ReceiptDetail() {
                   </Button>
                 </a>
               )}
-              {!emailHtmlContent && receipt.blobName && !receipt.imageData && (
+              {!emailHtmlContent && image.canRefresh && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -1089,13 +1090,13 @@ export default function ReceiptDetail() {
                <div role="status" className="flex flex-col items-center justify-center h-[400px] w-full bg-gray-50 border-2 border-dashed border-gray-300 rounded-none">
                  <FileText className="h-12 w-12 text-gray-400 mb-4" />
                  <p className="text-gray-600 text-center max-w-md px-4">{image.message}</p>
-                 {receipt.blobName && !receipt.imageData && (
+                 {image.canRefresh && (
                    <Button className="mt-4" variant="outline" onClick={() => void image.refresh()}>
                      <RefreshCcw className="h-4 w-4 mr-2" />Retry Image
                    </Button>
                  )}
                </div>
-             ) : imageUrl && (imageUrl.includes('.pdf') || imageUrl.includes('application/pdf')) ? (
+             ) : imageUrl && isPdfImage ? (
               <div className="w-full flex flex-col items-center">
                 <a
                   href={imageUrl}

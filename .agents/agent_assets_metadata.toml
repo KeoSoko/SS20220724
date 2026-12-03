@@ -7,3 +7,32 @@ uri = "file://.agents/outputs/legacy-paystack-classification-2026-08-20.csv"
 type = "table"
 title = "Legacy Paystack classification report"
 description = "Internal, read-only Task #50 classification CSV. Contains local billing evidence and fail-closed classifications; no card data, authorization credentials, or provider mutations."
+logical_id = "fbeca0e6-d9d0-4684-b819-f425bff564ed"
+
+[[outputs]]
+id = "-OyWxnTbafi_4-M0euU6g"
+uri = "file://generated-artifacts/release-verification-20261202T125214Z/RELEASE_VERIFICATION.md"
+type = "text"
+title = "Isolated release verification report"
+description = "Node 20 clean-install build results, source exclusions, archive hash, and final-package inspection limits."
+logical_id = "2ba0da2d-5d35-4aa8-af12-47a7a9d8ab6e"
+content_hash = "sha256:148b270014b8ca10f22ebbe714ca38d514b99221367cfdc6159b1507c6114cb9"
+size = 3646
+mtime_ms = 1796216089701
+storage_uri = "gcs://replit-rams-assets-janeway/rams/assets/repl:88cfa7c0-0419-48ed-b346-b76f80e6338d/2ba0da2d-5d35-4aa8-af12-47a7a9d8ab6e/ce13d2e1-f3ec-49b7-952f-54e11857e168"
+storage_version_token = "1796216096413379"
+content_type = "text/markdown"
+
+[[outputs]]
+id = "XiEDtN3UZZFfKul6ZPs7b"
+uri = "file://.local/release-readiness/RELEASE_SOURCE_REPORT.md"
+type = "text"
+title = "Publishing source preparation report"
+description = "Verified private preservation, actual-root Node 20 build results, source status, restoration details, and remaining release cautions."
+logical_id = "5e8b7956-f6c8-44d8-afe6-fa847f71a304"
+content_hash = "sha256:01b131ba8acb862c1dd3421d0b1859cb8a6fe35fb8a69333ba1ca051c1023ea0"
+size = 4339
+mtime_ms = 1796288278086
+storage_uri = "gcs://replit-rams-assets-janeway/rams/assets/repl:88cfa7c0-0419-48ed-b346-b76f80e6338d/5e8b7956-f6c8-44d8-afe6-fa847f71a304/58e06646-2e05-4dd4-9815-d6bf9ecde510"
+storage_version_token = "1796288301835595"
+content_type = "text/markdown"

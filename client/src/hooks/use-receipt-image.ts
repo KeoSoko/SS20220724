@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { Receipt } from "@shared/schema";
 import { receiptImageMessages, type ReceiptImageLinkResult } from "@shared/receipt-image-access";
 import { apiRequest } from "@/lib/queryClient";
 import { ReceiptImageController } from "@/lib/receipt-image-controller";
+import { readLocalReceiptImage } from "@/lib/local-receipt-image";
 
 export function useReceiptImage(receiptId: number, receipt?: Receipt) {
   // Never hydrate a prior query's receipt during navigation.
@@ -10,11 +11,13 @@ export function useReceiptImage(receiptId: number, receipt?: Receipt) {
   const embedded = current?.imageData || null;
   const blobName = current?.blobName || null;
   const storedUrl = current?.blobUrl || null;
+  const localPath = !embedded && storedUrl?.startsWith("/uploads/receipts/") ? storedUrl : null;
+  const canRefresh = !!blobName && !embedded && !localPath;
   // Stored SAS changes are NOT identity changes for a durable blob reference.
-  const identity = JSON.stringify([receiptId, blobName, embedded, blobName ? null : storedUrl]);
+  const identity = JSON.stringify([receiptId, blobName, embedded, localPath || (blobName ? null : storedUrl)]);
   const controller = useMemo(() => new ReceiptImageController(
-    embedded || storedUrl,
-    !!blobName && !embedded,
+    localPath ? null : embedded || storedUrl,
+    canRefresh,
     async () => {
       try {
         const response = await apiRequest("GET", `/api/receipts/${receiptId}/refresh-image-url`);
@@ -33,10 +36,45 @@ export function useReceiptImage(receiptId: number, receipt?: Receipt) {
     },
   ), [identity]);
   const state = useSyncExternalStore(controller.subscribe, controller.snapshot);
+  const [localResult, setLocalResult] = useState<{
+    controller: ReceiptImageController;
+    url: string | null;
+    pdf: boolean;
+  }>();
   useEffect(() => {
     controller.activate();
-    if (!controller.state.url && blobName && !embedded) void controller.refresh(false);
-    return () => controller.dispose();
+    let active = true;
+    let objectUrl: string | undefined;
+    if (localPath && !controller.state.url) {
+      readLocalReceiptImage(receiptId).then(blob => {
+        // An attachment can replace the image while the local request is pending.
+        if (!active || controller.state.url) return;
+        objectUrl = URL.createObjectURL(blob);
+        setLocalResult({ controller, url: objectUrl, pdf: blob.type === "application/pdf" });
+        controller.replace(objectUrl);
+      }).catch(() => {
+        if (active && !controller.state.url) setLocalResult({ controller, url: null, pdf: false });
+      });
+    } else if (!controller.state.url && canRefresh) {
+      void controller.refresh(false);
+    }
+    return () => {
+      active = false;
+      controller.dispose();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
   }, [controller]);
-  return { ...state, controller, refresh: () => controller.refresh(true) };
+  const resolvedLocal = localResult?.controller === controller ? localResult : undefined;
+  const displayState = localPath && !state.url
+    ? resolvedLocal
+      ? { ...state, phase: "failed" as const, message: "Receipt image is unavailable" }
+      : { ...state, phase: "loading" as const, message: null }
+    : state;
+  return {
+    ...displayState,
+    controller,
+    canRefresh,
+    isLocalPdf: !!resolvedLocal?.pdf && resolvedLocal.url === state.url,
+    refresh: () => controller.refresh(true),
+  };
 }

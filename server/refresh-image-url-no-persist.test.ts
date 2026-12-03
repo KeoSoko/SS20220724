@@ -53,7 +53,7 @@ vi.mock('./db', () => ({ db: dbMock, pool: {} }));
 // (app.post/get/use, but also app.param, app.set, etc.). A Proxy handles every
 // method generically: route registrars record their handlers, everything else
 // is a harmless no-op that returns the app for chaining.
-async function captureRefreshImageUrlHandler(): Promise<(req: any, res: any) => any> {
+async function captureReceiptHandlers(): Promise<Record<string, Map<string, Function[]>>> {
   const registered: Record<string, Map<string, Function[]>> = {};
   const routeMethods = new Set(['get', 'post', 'put', 'delete', 'patch', 'head', 'options', 'all', 'use']);
 
@@ -78,10 +78,18 @@ async function captureRefreshImageUrlHandler(): Promise<(req: any, res: any) => 
 
   const { registerRoutes } = await import('./routes');
   await registerRoutes(proxy);
+  return registered;
+}
 
-  const handlers = registered['get']?.get('/api/receipts/:id/refresh-image-url');
+let registered: Awaited<ReturnType<typeof captureReceiptHandlers>>;
+beforeAll(async () => {
+  registered = await captureReceiptHandlers();
+}, 30000);
+
+function receiptHandler(method: string, path: string): (req: any, res: any) => any {
+  const handlers = registered[method]?.get(path);
   if (!handlers || handlers.length === 0) {
-    throw new Error('refresh-image-url handler was not registered');
+    throw new Error(`${method} ${path} handler was not registered`);
   }
   // The final handler is the actual route logic; earlier ones are auth/role
   // middleware which we bypass here by constructing an already-authenticated req.
@@ -103,9 +111,9 @@ beforeEach(() => {
 
 describe('GET /api/receipts/:id/refresh-image-url (behavioural)', () => {
   let handler: (req: any, res: any) => any;
-  beforeAll(async () => {
-    handler = await captureRefreshImageUrlHandler();
-  }, 30000);
+  beforeAll(() => {
+    handler = receiptHandler('get', '/api/receipts/:id/refresh-image-url');
+  });
 
   it('returns a fresh SAS URL without persisting it back onto the receipt', async () => {
     const STALE_BLOB_URL =
@@ -204,6 +212,46 @@ describe('GET /api/receipts/:id/refresh-image-url (behavioural)', () => {
     expect(res.status).toHaveBeenCalledWith(503);
     expect(JSON.stringify(res.json.mock.calls)).not.toContain("secret");
     expect(updateReceipt).not.toHaveBeenCalled();
+  });
+});
+
+describe('PATCH /api/receipts/:id storage reference protection', () => {
+  const existing = {
+    id: 1,
+    userId: 5,
+    blobUrl: '/uploads/receipts/receipt_own.jpg',
+    blobName: 'receipt_own.jpg',
+    imageData: null,
+  };
+
+  const patch = async (body: object) => {
+    getReceipt.mockResolvedValue(existing);
+    const res = makeRes();
+    await receiptHandler('patch', '/api/receipts/:id')({
+      params: { id: '1' },
+      isAuthenticated: () => true,
+      user: { id: 5 },
+      body,
+    }, res);
+    return res;
+  };
+
+  it.each([
+    ['blobUrl', '/uploads/receipts/receipt_other_owner.jpg'],
+    ['blobName', 'receipt_other_owner.jpg'],
+    ['imageData', null],
+  ])('rejects a client-supplied %s without persisting any changes', async (field, value) => {
+    const res = await patch({ notes: 'A normal edit', [field]: value });
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(updateReceipt).not.toHaveBeenCalled();
+  });
+
+  it('persists ordinary edits without changing the image reference', async () => {
+    const expected = { ...existing, notes: 'A normal edit' };
+    updateReceipt.mockResolvedValue(expected);
+    const res = await patch({ notes: 'A normal edit' });
+    expect(updateReceipt).toHaveBeenCalledWith(1, { notes: 'A normal edit' });
+    expect(res.json).toHaveBeenCalledWith(expected);
   });
 });
 

@@ -19,3 +19,4 @@
 - [Growth attribution policy](growth-attribution-policy.md) — first-party capture has strict privacy/session rules; dashboard cohorts and denominators must preserve the instrumentation baseline.
 - [Lifecycle email safety](lifecycle-email-safety.md) — lifecycle campaigns are baseline-gated, default-off, suppression-aware, and quarantine uncertain sends rather than risking duplicates.
 - [Receipt image access](receipt-image-access-boundaries.md) — link generation is not browser recovery; neutral load failures, sanitized diagnostics and explicit archive-restoration approval.
+- [Private storage preservation](app-storage-preservation.md) — verify downloaded archive hashes before removing originals; official storage SDK avoids existing auth-transport incompatibilities.

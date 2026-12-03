@@ -193,13 +193,13 @@ describe("Paystack route safety invariants", () => {
     );
   });
 
-  it("rejects invalid signatures before paid invoice recovery can dispatch", () => {
+  it("rejects invalid signatures before queuing payment events", () => {
     const webhook = routeSource(
       'app.post("/api/billing/paystack/webhook"',
       'app.post("/api/billing/verify-subscription"',
     );
     expect(webhook.indexOf("if (!signatureIsValid)")).toBeLessThan(
-      webhook.indexOf("await dispatchPaystackWebhookEvent(event, data)"),
+      webhook.indexOf("await billingService.enqueuePaystackWebhook"),
     );
     expect(webhook).toContain("return res.status(400).json({ error: 'Invalid signature' })");
   });
@@ -307,12 +307,12 @@ describe("Paystack route safety invariants", () => {
       'app.post("/api/billing/verify-subscription"',
     );
 
-    expect(webhook).toContain("deferPaystackWebhookForSchema");
-    expect(webhook).toContain("paystack_event_deferred_schema_unavailable");
+    expect(webhook).toContain("enqueuePaystackWebhook");
     expect(webhook).toContain('retryAction: "replay_after_billing_schema_ready"');
-    expect(webhook.indexOf("deferPaystackWebhookForSchema")).toBeLessThan(
-      webhook.indexOf("setImmediate"),
+    expect(webhook.indexOf("await billingService.enqueuePaystackWebhook")).toBeLessThan(
+      webhook.indexOf("res.status(200)"),
     );
+    expect(webhook).toContain("res.status(503)");
   });
 
   it("replays deferred signed events only after readiness recovers and marks them complete afterward", () => {
@@ -321,10 +321,10 @@ describe("Paystack route safety invariants", () => {
       "function startDeferredPaystackWebhookReplay",
     );
 
-    expect(replay).toContain('eventType, "paystack_event_deferred_schema_unavailable"');
+    expect(replay).toContain('["paystack_event_deferred_schema_unavailable", "paystack_webhook_received"]');
     expect(replay).toContain('.for("update", { skipLocked: true })');
     expect(replay.indexOf("await dispatchPaystackWebhookEvent")).toBeLessThan(
-      replay.indexOf("set({ processed: true, processingError: null })"),
+      replay.indexOf("processingError: null", replay.indexOf("await dispatchPaystackWebhookEvent")),
     );
     expect(routes).toContain("startDeferredPaystackWebhookReplay();");
   });

@@ -24,7 +24,9 @@ function harness() {
   const review = {
     id: 1,
     processed: false,
+    processingError: null as string | null,
     eventData: {
+      reason: "trusted_subscription_replaced_by_different_plan",
       supersededSubscriptionCode: "SUB_old",
       authoritativeSubscriptionCode: "SUB_team",
       supersededPlanCode: "PLN_individual",
@@ -107,6 +109,14 @@ function harness() {
   return { service, review, identities, events, oldProvider, newProvider, get, disable, getAttempt: () => attempt };
 }
 
+function makeSamePlan(h: ReturnType<typeof harness>) {
+  h.review.eventData.reason = "trusted_subscription_replaced_by_same_plan";
+  h.review.eventData.supersededPlanCode = h.review.eventData.authoritativePlanCode;
+  h.identities[0].planCode = h.identities[1].planCode;
+  h.oldProvider.plan.plan_code = h.newProvider.plan.plan_code;
+  return h;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv("PAYSTACK_AUTOMATIC_SUPERSEDED_RETIREMENT_ENABLED", "true");
@@ -124,6 +134,42 @@ describe("superseded subscription provider retirement", () => {
       .toEqual({ outcome: "not_required", providerMutation: "none" });
     expect(h.disable).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(h.events)).not.toContain("test-only-email-token");
+  });
+
+  it("keeps same-plan retirement disabled until its rollout gate is set", async () => {
+    vi.stubEnv("PAYSTACK_SAME_PLAN_RETIREMENT_ENABLED", "false");
+    const h = makeSamePlan(harness());
+    expect((await h.service.retireVerifiedSupersededSubscription(7, "SUB_team")).outcome)
+      .toBe("disabled_by_release_gate");
+    expect(h.get).not.toHaveBeenCalled();
+    expect(h.review.processed).toBe(false);
+  });
+
+  it("retires an exact same-plan replacement once without using the customer's cancellation slot", async () => {
+    vi.stubEnv("PAYSTACK_SAME_PLAN_RETIREMENT_ENABLED", "true");
+    const h = makeSamePlan(harness());
+    const results = await Promise.all([
+      h.service.retireVerifiedSupersededSubscription(7, "SUB_team"),
+      h.service.retireVerifiedSupersededSubscription(7, "SUB_team"),
+    ]);
+    expect(results.some(result => result.outcome === "retired")).toBe(true);
+    expect(h.disable).toHaveBeenCalledExactlyOnceWith({ code: "SUB_old", token: "test-only-email-token" });
+    expect(h.getAttempt()).toBeNull();
+    expect(h.review.processed).toBe(true);
+  });
+
+  it("keeps ambiguous same-plan retirement open for readback and never disables twice", async () => {
+    vi.stubEnv("PAYSTACK_SAME_PLAN_RETIREMENT_ENABLED", "true");
+    const h = makeSamePlan(harness());
+    h.disable.mockRejectedValue(new Error("timeout"));
+    expect((await h.service.retireVerifiedSupersededSubscription(7, "SUB_team")).outcome)
+      .toBe("manual_review_required");
+    expect(h.review.processed).toBe(false);
+    expect(h.getAttempt()).toBeNull();
+    h.oldProvider.status = "non-renewing";
+    expect(await h.service.retireVerifiedSupersededSubscription(7, "SUB_team"))
+      .toEqual({ outcome: "retired", providerMutation: "none" });
+    expect(h.disable).toHaveBeenCalledTimes(1);
   });
 
   it("uses readback to confirm a disable that succeeded despite a timeout", async () => {
@@ -414,7 +460,7 @@ describe("checkout settlement before subscription.create", () => {
     await h.service.completePendingPaystackUpgradeIdentity(7);
     expect(h.getNewIdentity()?.status).toBe("active");
     expect(h.pending.processed).toBe(true);
-    expect(h.retire).not.toHaveBeenCalled();
+    expect(h.retire).toHaveBeenCalledExactlyOnceWith(7, "SUB_team");
   });
 
   it("rejects a conflicting invoice copy even if its transaction no longer matches", async () => {

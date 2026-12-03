@@ -2076,10 +2076,8 @@ export class BillingService {
         return { outcome: "manual_review_required", reason: "provider_subscription_customer_or_plan_mismatch" };
       }
 
-      // The local identity proves which SUB_* was previously canonical, but a
-      // hosted payment-method link must not be issued while the provider shows
-      // another viable subscription for the same customer and plan. Re-list
-      // under the owner lock immediately before returning the link.
+      // Re-list under the owner lock. A confirmed superseded subscription can
+      // remain visible at Paystack as non-renewing until the paid period ends.
       let inspection: Awaited<ReturnType<BillingService["loadPaystackSubscriptionCandidates"]>>;
       try {
         inspection = await this.loadPaystackSubscriptionCandidates(userId);
@@ -2089,14 +2087,28 @@ export class BillingService {
       if (!inspection.available) {
         return { outcome: "reconciling", reason: inspection.reason };
       }
-      const canonicalCandidate = inspection.candidates.find(
+      const [canonicalCandidate, ...duplicateCanonical] = inspection.candidates.filter(
         (candidate) => candidate.subscriptionCode === identity.subscriptionCode,
       );
-      if (
-        inspection.candidates.length !== 1
-        || !canonicalCandidate
-        || canonicalCandidate.providerLookupFailed
-      ) {
+      const others = inspection.candidates.filter(candidate => candidate.subscriptionCode !== identity.subscriptionCode);
+      let hasUnresolvedAlternative = others.length > 0;
+      if (others.length && others.every(candidate => !candidate.providerLookupFailed
+        && candidate.status === "non-renewing"
+        && candidate.customerCode === identity.customerCode
+        && candidate.planCode === identity.planCode)) {
+        const confirmed = await tx.select({ eventData: billingEvents.eventData }).from(billingEvents)
+          .where(and(
+            eq(billingEvents.userId, userId),
+            eq(billingEvents.eventType, "paystack_superseded_subscription_retired"),
+            eq(billingEvents.processed, true),
+            sql`${billingEvents.eventData}->>'authoritativeSubscriptionCode' = ${identity.subscriptionCode}`,
+          ));
+        const retired = new Set(confirmed.map((event: { eventData: unknown }) =>
+          (event.eventData as { supersededSubscriptionCode?: string } | null)?.supersededSubscriptionCode));
+        hasUnresolvedAlternative = others.some(candidate => !retired.has(candidate.subscriptionCode));
+      }
+      if (!canonicalCandidate || canonicalCandidate.providerLookupFailed
+        || duplicateCanonical.length || hasUnresolvedAlternative) {
         return {
           outcome: "manual_review_required",
           reason: "provider_subscription_relationship_ambiguous",
@@ -2842,8 +2854,8 @@ export class BillingService {
 
   /**
    * Disable only an old subscription that was replaced by an exact, verified
-   * same-customer subscription on a different plan. This never changes local
-   * entitlement or cancellation state: the new identity already owns access.
+   * same-customer subscription. Same-plan changes require a paid replacement
+   * review and a separate rollout gate. The new identity already owns access.
    */
   async retireVerifiedSupersededSubscription(
     userId: number,
@@ -2874,8 +2886,14 @@ export class BillingService {
       const oldPlan = typeof data.supersededPlanCode === "string" ? data.supersededPlanCode : null;
       const newPlan = typeof data.authoritativePlanCode === "string" ? data.authoritativePlanCode : null;
       const customerCode = typeof data.customerCode === "string" ? data.customerCode : null;
-      if (!oldCode || !oldPlan || !newPlan || !customerCode || oldPlan === newPlan || oldCode === authoritativeSubscriptionCode) {
+      const samePlan = oldPlan === newPlan;
+      if (!oldCode || !oldPlan || !newPlan || !customerCode || oldCode === authoritativeSubscriptionCode
+        || (samePlan && data.reason !== "trusted_subscription_replaced_by_same_plan")
+        || (!samePlan && data.reason === "trusted_subscription_replaced_by_same_plan")) {
         return { outcome: "manual_review_required" as const, reason: "invalid_supersession_review" };
+      }
+      if (samePlan && process.env.PAYSTACK_SAME_PLAN_RETIREMENT_ENABLED !== "true") {
+        return { outcome: "disabled_by_release_gate" as const };
       }
 
       const identities = await tx.select().from(paystackSubscriptionIdentities).where(and(
@@ -2897,6 +2915,19 @@ export class BillingService {
         eq(paystackCancellationAttempts.billingOwnerUserId, userId),
         eq(paystackCancellationAttempts.subscriptionCode, oldCode),
       )).orderBy(desc(paystackCancellationAttempts.createdAt)).limit(1);
+      if (samePlan) {
+        // The review itself owns the claim. A retirement must not occupy the
+        // current subscription's customer cancellation slot.
+        const readOnly = !!existingAttempt || review.processingError?.startsWith("superseded_retirement_started") === true;
+        if (!readOnly) {
+          await tx.update(billingEvents).set({ processingError: "superseded_retirement_started" })
+            .where(eq(billingEvents.id, review.id));
+        }
+        return {
+          outcome: "claimed" as const, reviewId: review.id, attemptId: null,
+          oldCode, oldPlan, newPlan, customerCode, readOnly,
+        };
+      }
       if (existingAttempt) {
         if (["provider_non_renewing", "provider_disabled", "completed"].includes(existingAttempt.status)) {
           await tx.update(billingEvents).set({ processed: true }).where(eq(billingEvents.id, review.id));
@@ -2959,16 +2990,23 @@ export class BillingService {
         return { outcome: "already_retired" as const, providerMutation };
       }
       const now = new Date();
-      await tx.update(paystackCancellationAttempts).set({
-        status: success ? "provider_non_renewing" : "manual_review_required",
-        providerConfirmedAt: success ? now : null,
-        lastCheckedAt: now,
-        failureCode: success ? null : reason,
-        failureDetail: null,
-        updatedAt: now,
-      }).where(eq(paystackCancellationAttempts.id, claim.attemptId));
+      if (claim.attemptId !== null) {
+        await tx.update(paystackCancellationAttempts).set({
+          status: success ? "provider_non_renewing" : "manual_review_required",
+          providerConfirmedAt: success ? now : null,
+          lastCheckedAt: now,
+          failureCode: success ? null : reason,
+          failureDetail: null,
+          updatedAt: now,
+        }).where(eq(paystackCancellationAttempts.id, claim.attemptId));
+      }
+      if (success || claim.attemptId === null) {
+        await tx.update(billingEvents).set({
+          processed: success,
+          processingError: success ? null : `superseded_retirement_started:${reason}`,
+        }).where(eq(billingEvents.id, claim.reviewId));
+      }
       if (success) {
-        await tx.update(billingEvents).set({ processed: true }).where(eq(billingEvents.id, claim.reviewId));
         await tx.insert(billingEvents).values({
           userId,
           eventType: "paystack_superseded_subscription_retired",
@@ -3273,6 +3311,7 @@ export class BillingService {
       expectedPlanCode?: string | null;
       authorizationBoundToSubscription?: boolean;
       promoteExistingUnresolved?: boolean;
+      allowVerifiedSamePlanReplacement?: boolean;
     } = {},
   ): Promise<{ subscriptionCode: string; status: string }> {
     const subscriptionCode = extractPaystackSubscriptionCode(data);
@@ -3358,6 +3397,7 @@ export class BillingService {
           userId,
           activeIdentity,
           { userId, subscriptionCode, customerCode, planCode },
+          options.allowVerifiedSamePlanReplacement,
         );
         if (supersessionReview) {
           const [existingReview] = await tx.select({ id: billingEvents.id })
@@ -3587,7 +3627,7 @@ export class BillingService {
       await tx.update(billingEvents).set({ processed: true }).where(eq(billingEvents.id, pending.id));
       return recorded;
     });
-    if (identity && data.previousIdentity && !samePlanReplacement) {
+    if (identity && data.previousIdentity) {
       await this.retireVerifiedSupersededSubscription(userId, identity.subscriptionCode);
     }
   }
@@ -4853,6 +4893,7 @@ export class BillingService {
               {
                 supersedeExisting: true,
                 allowNewActive: true,
+                allowVerifiedSamePlanReplacement: true,
                 expectedCustomerCode: verifiedCustomerCode,
                 expectedPlanCode: plan.paystackPlanCode,
               },
@@ -6007,20 +6048,27 @@ export class BillingService {
     }
   }
 
-  /**
-   * Preserve a signed provider event when settlement must be deferred during a
-   * schema rollout. billing_events predates the Paystack identity/attempt
-   * tables, so this write remains available in the old-schema window.
-   */
-  async deferPaystackWebhookForSchema(
-    eventData: Record<string, unknown>,
+  /** Persist a signed delivery before acknowledging it, including during schema rollout. */
+  async enqueuePaystackWebhook(
+    eventData: Record<string, unknown> & { deliveryFingerprint: string },
+    deferred: boolean,
   ): Promise<void> {
-    await db.insert(billingEvents).values({
-      userId: null,
-      eventType: "paystack_event_deferred_schema_unavailable",
-      eventData,
-      processed: false,
-      processingError: "billing_schema_not_ready",
+    await db.transaction(async (tx) => {
+      // Serialize identical payloads across replicas, including across a schema
+      // rollout. Financial handlers still deduplicate by payment reference.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${eventData.deliveryFingerprint}), 37)`);
+      const [existing] = await tx.select({ id: billingEvents.id }).from(billingEvents).where(and(
+        inArray(billingEvents.eventType, ["paystack_webhook_received", "paystack_event_deferred_schema_unavailable"]),
+        sql`${billingEvents.eventData}->>'deliveryFingerprint' = ${eventData.deliveryFingerprint}`,
+      )).limit(1);
+      if (existing) return;
+      await tx.insert(billingEvents).values({
+        userId: null,
+        eventType: deferred ? "paystack_event_deferred_schema_unavailable" : "paystack_webhook_received",
+        eventData,
+        processed: false,
+        processingError: deferred ? "billing_schema_not_ready" : null,
+      });
     });
   }
 

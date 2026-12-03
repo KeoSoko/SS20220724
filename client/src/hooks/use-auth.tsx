@@ -10,6 +10,7 @@ import { useToast } from "@/hooks/use-toast";
 import { authStore } from "../lib/auth-store";
 import { writeReturningUserMarker } from "../lib/auth-mode";
 import { getAttributionVisitorIdForRegistration } from "../lib/attribution";
+import { isInstalledMobileApp, prepareMobileRegistration, mobileRegistrationError } from "../lib/mobile-registration";
 
 // Response types from authentication endpoints
 interface AuthResponse {
@@ -446,13 +447,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const registerMutation = useMutation({
     mutationFn: async (credentials: RegistrationData) => {
+      const mobileSignup = isInstalledMobileApp();
+      const registration = mobileSignup ? prepareMobileRegistration(credentials) : credentials;
       const attributionVisitorId = await getAttributionVisitorIdForRegistration();
       // Use direct fetch approach for consistency
       const response = await fetch("/api/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          ...credentials,
+          ...registration,
           ...(attributionVisitorId ? { attributionVisitorId } : {}),
         }),
         credentials: "include"
@@ -461,6 +464,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!response.ok) {
         const errorText = await response.text();
         console.error("Registration failed:", response.status, errorText);
+
+        if (mobileSignup) {
+          throw mobileRegistrationError(errorText, response.status, response.statusText);
+        }
 
         // Parse error for better user feedback
         try {

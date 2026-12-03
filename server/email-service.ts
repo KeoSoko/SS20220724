@@ -459,6 +459,78 @@ Need help? Contact support at admin@simpleslips.co.za
     }
   }
 
+  /** Send a receipt-style confirmation after a payment has been verified.
+   * Amount is in the currency's minor units (cents for ZAR).
+   */
+  async sendPaymentSuccessNotification(input: {
+    email: string;
+    username: string;
+    amount: number;
+    currency?: string;
+    planName: string;
+    transactionReference: string;
+    paidAt: Date | string;
+    nextBillingDate: Date | string;
+  }): Promise<boolean> {
+    if (!process.env.SENDGRID_API_KEY) {
+      logger.error("Cannot send payment success notification - SENDGRID_API_KEY not configured");
+      return false;
+    }
+
+    const { email, username, amount, currency = "ZAR", planName, transactionReference, paidAt, nextBillingDate } = input;
+    const formatDate = (value: Date | string) => new Intl.DateTimeFormat("en-ZA", {
+      dateStyle: "long",
+      timeZone: "Africa/Johannesburg",
+    }).format(new Date(value));
+    const formattedAmount = new Intl.NumberFormat("en-ZA", {
+      style: "currency",
+      currency,
+    }).format(amount / 100);
+    const subject = "Payment received for your Simple Slips subscription";
+    const appUrl = this.appUrl;
+    const safeUsername = username.replace(/[&<>"']/g, (char) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    })[char]!);
+    const safePlanName = planName.replace(/[&<>"']/g, (char) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    })[char]!);
+    const safeReference = transactionReference.replace(/[&<>"']/g, (char) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    })[char]!);
+
+    try {
+      await mailService.send({
+        to: email,
+        from: { email: this.fromEmail, name: "Simple Slips Billing" },
+        replyTo: { email: "admin@simpleslips.co.za", name: "Simple Slips Support Team" },
+        subject,
+        html: `
+          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; color: #333;">
+            <h1 style="color: #0073AA;">Simple Slips</h1>
+            <h2>Payment received</h2>
+            <p>Hi ${safeUsername},</p>
+            <p>We’ve verified your payment and your subscription is active. Thank you!</p>
+            <table style="border-collapse: collapse; width: 100%;">
+              <tr><td style="padding: 8px 0;">Plan</td><td style="padding: 8px 0;">${safePlanName}</td></tr>
+              <tr><td style="padding: 8px 0;">Amount paid</td><td style="padding: 8px 0;">${formattedAmount}</td></tr>
+              <tr><td style="padding: 8px 0;">Payment date</td><td style="padding: 8px 0;">${formatDate(paidAt)}</td></tr>
+              <tr><td style="padding: 8px 0;">Transaction reference</td><td style="padding: 8px 0;">${safeReference}</td></tr>
+              <tr><td style="padding: 8px 0;">Next billing date</td><td style="padding: 8px 0;">${formatDate(nextBillingDate)}</td></tr>
+            </table>
+            <p><a href="${appUrl}/subscription">View your subscription</a></p>
+            <p style="color: #666; font-size: 13px;">Questions? Contact admin@simpleslips.co.za.</p>
+          </div>
+        `,
+        text: `Payment received\n\nHi ${username},\n\nWe’ve verified your payment and your ${planName} subscription is active.\n\nAmount paid: ${formattedAmount}\nPayment date: ${formatDate(paidAt)}\nTransaction reference: ${transactionReference}\nNext billing date: ${formatDate(nextBillingDate)}\n\nView your subscription: ${appUrl}/subscription\nQuestions? Contact admin@simpleslips.co.za.`,
+      });
+      logger.info(`Payment success notification sent to ${email}`);
+      return true;
+    } catch (error) {
+      logger.error("Failed to send payment success notification:", error);
+      return false;
+    }
+  }
+
   /**
    * Send trial recovery email to re-engage users stuck in trials
    * Admin-triggered only, uses SendGrid dynamic template

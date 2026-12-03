@@ -5,7 +5,7 @@ import { useLocation } from "wouter";
 import { z } from "zod";
 import { useAuth } from "@/hooks/use-auth";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
+import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -23,6 +23,7 @@ import {
 } from "@/lib/auth-mode";
 import { getSafeAuthRedirect } from "@/lib/safe-auth-redirect";
 import { strongPasswordSchema } from "@shared/schema";
+import { isInstalledMobileApp, mobileUsernameSchema } from "@/lib/mobile-registration";
 
 const logger = createClientLogger("auth-page");
 
@@ -53,6 +54,7 @@ export default function AuthPage() {
     }
   }, [location, setLocation]);
   const isMobile = useIsMobile();
+  const mobileSignup = isInstalledMobileApp();
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [agreedToTerms, setAgreedToTerms] = useState(false);
@@ -180,7 +182,9 @@ export default function AuthPage() {
 
   // Register form schema
   const registerSchema = z.object({
-    username: z.string().trim().min(3, "Username must be at least 3 characters"),
+    username: mobileSignup
+      ? z.string().trim().pipe(mobileUsernameSchema)
+      : z.string().trim().min(3, "Username must be at least 3 characters"),
     email: z.string().trim().toLowerCase().email("Please enter a valid email address"),
     password: strongPasswordSchema,
     confirmPassword: z.string().min(1, "Please confirm your password"),
@@ -417,6 +421,16 @@ export default function AuthPage() {
       }
       setLocation(getRedirectUrl());
     } catch (error: any) {
+      if (mobileSignup) {
+        const steps: Record<string, number> = { username: 1, email: 2, password: 3, agreedToTerms: 4, agreedToTaxDisclaimer: 4 };
+        if (steps[error.field]) setRegisterStep(steps[error.field]);
+        if (["username", "email", "password"].includes(error.field)) {
+          registerForm.setError(error.field, { message: error.message });
+        }
+        setErrorDetails({ title: "Registration failed", message: error.message || "Please check your registration details.", type: "general" });
+        setShowErrorDialog(true);
+        return;
+      }
       // Handle specific error cases
       if (error.field === 'email' && error.action === 'redirect_to_login') {
         setErrorDetails({
@@ -721,7 +735,17 @@ export default function AuthPage() {
                           <h2 id="register-question" className="text-xl font-semibold text-gray-900">What can I call you?</h2>
                           <p className="mt-1 text-sm text-gray-600">Let’s start with the name you’d like to see inside Simple Slips.</p>
                           <FormField control={registerForm.control} name="username" render={({ field }) => (
-                            <FormItem className="mt-5"><FormLabel>Username</FormLabel><FormControl><Input autoFocus autoComplete="username" placeholder="Choose a username" className="min-h-11 bg-white border-gray-200" {...field} /></FormControl><FormMessage /></FormItem>
+                            <FormItem className="mt-5">
+                              <FormLabel>Username</FormLabel>
+                              <FormControl>
+                                <Input autoFocus autoComplete="username" placeholder="Choose a username"
+                                  className="min-h-11 bg-white border-gray-200"
+                                  {...(mobileSignup ? { autoCapitalize: "none", autoCorrect: "off", spellCheck: false, maxLength: 30 } : {})}
+                                  {...field} />
+                              </FormControl>
+                              {mobileSignup && <FormDescription>Use 3–30 letters, numbers or underscores. Spaces and punctuation aren’t allowed.</FormDescription>}
+                              <FormMessage />
+                            </FormItem>
                           )} />
                         </section>
                       )}

@@ -4670,6 +4670,32 @@ export class BillingService {
           `Verified Paystack payment requires financial review: ${result.reason}`,
         );
       }
+      // Send only for the transaction that actually applied the entitlement.
+      // Webhook retries and the client verification fallback return duplicate
+      // and therefore cannot generate duplicate confirmation emails.
+      if (result.outcome === "applied") {
+        try {
+          const customer = await storage.getUser(userId);
+          if (customer?.email && emailService) {
+            const sent = await emailService.sendPaymentSuccessNotification({
+              email: customer.email,
+              username: customer.fullName || customer.username || "there",
+              amount: chargedAmount,
+              currency: "ZAR",
+              planName: plan.displayName || plan.name,
+              transactionReference,
+              paidAt,
+              nextBillingDate: result.subscription.nextBillingDate ?? paidAt,
+            });
+            if (!sent) {
+              log(`Payment success notification was not sent for user ${userId}, reference ${transactionReference}`, "billing");
+            }
+          }
+        } catch (emailError) {
+          // Email delivery must not undo a verified payment or entitlement.
+          log(`Failed to send payment success notification for user ${userId}: ${emailError}`, "billing");
+        }
+      }
       if (effectiveSubscriptionCode) {
         try {
           await this.retireVerifiedSupersededSubscription(userId, effectiveSubscriptionCode);

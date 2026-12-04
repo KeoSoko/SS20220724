@@ -13,7 +13,7 @@ Do not exclude checked-in receipt images merely because they are uploads. Check 
 
 **Why:** Production receipts still referenced some checked-in local images. A private preservation archive protects their bytes but is not a replacement for the application's existing image URLs.
 
-**How to apply:** Separate unreferenced packaging artifacts from runtime-required images. Do not treat successful archive verification as proof that removing files preserves customer access.
+**How to apply:** Separate unreferenced packaging artifacts from runtime-required images. Do not treat successful archive verification as proof that removing files preserves customer access. Check application and HTML asset references as well as database references before excluding an asset directory: brand images can be required at runtime even inside an attachments folder.
 
 For operator storage operations, prefer the official Replit storage SDK over adapting the application's existing Google API authentication client. Verify the actual download return shape, not only its declared type.
 

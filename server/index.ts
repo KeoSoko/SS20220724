@@ -1,6 +1,5 @@
 import express, { type Request, Response, NextFunction } from "express";
 import path from "path";
-import rateLimit from "express-rate-limit";
 import { registerRoutes, startDeferredPaystackWebhookReplayWorker } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
 import { azureStorage } from "./azure-storage";
@@ -13,6 +12,8 @@ import { initializeDatabase } from "./db";
 import { startBackgroundExportWorker } from "./background-export-service";
 import { startAccountBlobCleanupWorker } from "./account-blob-cleanup-worker";
 import { startLifecycleEmailWorker } from "./lifecycle-email-scheduler";
+import { createRequestBodyParser } from "./request-body-parser";
+import { createApiRateLimiter } from "./api-rate-limit";
 
 const app = express();
 
@@ -40,55 +41,6 @@ const UPLOAD_RATE_LIMIT_MAX = parseEnvInt(process.env.RATE_LIMIT_UPLOAD_MAX, isP
 const SEARCH_RATE_LIMIT_MAX = parseEnvInt(process.env.RATE_LIMIT_SEARCH_MAX, isProduction ? 120 : 500);
 const GENERAL_RATE_LIMIT_MAX = parseEnvInt(process.env.RATE_LIMIT_GENERAL_MAX, isProduction ? 400 : 2000);
 
-const authEndpoints = new Set([
-  '/api/login',
-  '/api/register',
-  '/api/logout',
-  '/api/forgot-password',
-  '/api/reset-password',
-  '/api/verify-email',
-  '/api/resend-verification',
-  '/api/token',
-  '/api/emergency-login',
-  '/api/invalidate-tokens',
-]);
-
-const uploadEndpointsWithLargeBodies = new Set([
-  '/api/profile/picture',
-  '/api/receipts',
-  '/api/receipts/scan',
-  '/api/business-profile/logo',
-]);
-
-const uploadRateLimitEndpoints = new Set([
-  ...Array.from(uploadEndpointsWithLargeBodies),
-  '/api/webhooks/inbound-email',
-]);
-
-const searchPathPrefixes = [
-  '/api/search',
-  '/api/smart-search',
-  '/api/receipts/search',
-  '/api/receipts/smart-search',
-  '/api/tax/ask',
-  '/api/tax-assistant',
-];
-
-const hasSearchPrefix = (pathName: string): boolean => searchPathPrefixes.some((prefix) => pathName.startsWith(prefix));
-
-const createCategoryLimiter = (max: number, message: string) => rateLimit({
-  windowMs: RATE_LIMIT_WINDOW_MS,
-  max,
-  message,
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
-const authLimiter = createCategoryLimiter(AUTH_RATE_LIMIT_MAX, 'Too many authentication requests, please try again later.');
-const uploadLimiter = createCategoryLimiter(UPLOAD_RATE_LIMIT_MAX, 'Too many upload requests, please try again later.');
-const searchLimiter = createCategoryLimiter(SEARCH_RATE_LIMIT_MAX, 'Too many search requests, please try again later.');
-const generalLimiter = createCategoryLimiter(GENERAL_RATE_LIMIT_MAX, 'Too many requests from this IP, please try again later.');
-
 app.use((req, res, next) => {
   req.setTimeout(REQUEST_TIMEOUT_MS);
   res.setTimeout(REQUEST_TIMEOUT_MS);
@@ -115,25 +67,13 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use((req, res, next) => {
-  if (!req.path.startsWith('/api')) {
-    return next();
-  }
-
-  if (authEndpoints.has(req.path)) {
-    return authLimiter(req, res, next);
-  }
-
-  if (uploadRateLimitEndpoints.has(req.path)) {
-    return uploadLimiter(req, res, next);
-  }
-
-  if (hasSearchPrefix(req.path)) {
-    return searchLimiter(req, res, next);
-  }
-
-  return generalLimiter(req, res, next);
-});
+app.use(createApiRateLimiter({
+  windowMs: RATE_LIMIT_WINDOW_MS,
+  auth: AUTH_RATE_LIMIT_MAX,
+  upload: UPLOAD_RATE_LIMIT_MAX,
+  search: SEARCH_RATE_LIMIT_MAX,
+  general: GENERAL_RATE_LIMIT_MAX,
+}));
 
 // Security: CORS configuration
 app.use((req, res, next) => {
@@ -148,24 +88,7 @@ app.use((req, res, next) => {
   }
 });
 
-app.use((req, res, next) => {
-  const limit = uploadEndpointsWithLargeBodies.has(req.path) ? UPLOAD_BODY_LIMIT : DEFAULT_BODY_LIMIT;
-
-  express.json({
-    limit,
-    verify: (request, _response, body) => {
-      if ((request as Request).path === '/api/billing/paystack/webhook') {
-        (request as Request & { rawBody?: Buffer }).rawBody = Buffer.from(body);
-      }
-    },
-  })(req, res, (jsonErr) => {
-    if (jsonErr) {
-      return next(jsonErr);
-    }
-
-    express.urlencoded({ extended: false, limit })(req, res, next);
-  });
-});
+app.use(createRequestBodyParser(DEFAULT_BODY_LIMIT, UPLOAD_BODY_LIMIT));
 // Configure MIME types for static files
 app.use((req, res, next) => {
   // Set correct MIME types for JavaScript files
@@ -203,8 +126,11 @@ app.get('/.well-known/assetlinks.json', (req, res) => {
 // Serve static files from attached_assets directory
 app.use('/attached_assets', express.static('attached_assets'));
 
-// Serve uploaded files (receipts and profiles)
-app.use('/uploads', express.static('uploads'));
+// Profile photos retain their existing URLs. Receipts are served by an authenticated API route.
+app.use('/uploads/profiles', express.static('uploads/profiles'));
+app.use('/uploads/receipts', (_req, res) => {
+  res.set('Cache-Control', 'private, no-store').sendStatus(404);
+});
 
 // Serve sw.js and clear-cache.html BEFORE static middleware to ensure no-cache headers
 app.get('/sw.js', (req, res) => {
@@ -249,7 +175,9 @@ app.use((req, res, next) => {
     const duration = Date.now() - start;
     if (path.startsWith("/api")) {
       let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
-      if (capturedJsonResponse) {
+      // Receipt refresh bodies contain private signed access links.
+      const normalizedPath = path.toLowerCase().replace(/\/+$/, "");
+      if (capturedJsonResponse && !normalizedPath.endsWith("/refresh-image-url")) {
         logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
       }
 

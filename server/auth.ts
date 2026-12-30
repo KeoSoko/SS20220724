@@ -25,6 +25,7 @@ declare global {
     interface User extends SelectUser {}
     interface Request {
       jwtUser?: SelectUser;
+      jwtSessionId?: string;
     }
   }
 }
@@ -90,13 +91,13 @@ async function comparePasswords(supplied: string, stored: string) {
  * @param rememberMe Whether to generate a long-lived token
  * @returns JWT token string and expiration time
  */
-function generateJWT(user: SelectUser, rememberMe = false): { token: string, expiresIn: number, jti: string } {
+function generateJWT(user: SelectUser, rememberMe = false, sessionId?: string): { token: string, expiresIn: number, jti: string } {
   // Set token expiration time based on remember me preference
   // Use environment variable for regular sessions, 30 days for remember me
   const regularExpiration = JWT_EXPIRES_IN === "24h" ? 60 * 60 * 24 : 60 * 60 * 8; // 24 hours or 8 hours
   const expiresIn = rememberMe ? 60 * 60 * 24 * 30 : regularExpiration; // in seconds
   
-  const jti = randomBytes(32).toString("hex");
+  const jti = sessionId || randomBytes(32).toString("hex");
   const payload = {
     sub: user.id,         // Standard JWT claim for subject (user ID)
     username: user.username, // Directly embed username for verification
@@ -361,6 +362,7 @@ export function jwtAuthMiddleware(req: Request, res: Response, next: NextFunctio
       // Set both user properties for compatibility
       req.jwtUser = user;
       req.user = user;
+      req.jwtSessionId = typeof decoded.jti === 'string' ? decoded.jti : undefined;
       next();
     }).catch(err => {
       log(`JWT auth error fetching user: ${err}`, 'auth');
@@ -407,6 +409,16 @@ export function setupAuth(app: Express) {
   app.use(passport.initialize());
   app.use(passport.session());
   
+  // Emergency sign-in did not attach a persisted credential to its cookie.
+  // Invalidate those legacy sessions for the affected account only.
+  app.use((req, _res, next) => {
+    if (req.user?.username.toLowerCase() !== "keosoko" || (req.session as any).authTokenId) {
+      return next();
+    }
+
+    req.logout(next);
+  });
+
   // Add JWT authentication middleware
   app.use(jwtAuthMiddleware);
   
@@ -1467,179 +1479,8 @@ export function setupAuth(app: Express) {
     }
   });
   
-  // Enhanced emergency direct login endpoint for KeoSoko only
-  app.post("/api/emergency-login", async (req: Request, res: Response, next: NextFunction) => {
-    console.log('[AUTH] ======== EMERGENCY LOGIN ATTEMPT ========');
-    console.log('[AUTH] Headers:', JSON.stringify({
-      special: req.headers['x-keosoko-special'] || 'Not set',
-      emergencyLogin: req.headers['x-emergency-login'] || 'Not set',
-      contentType: req.headers['content-type'] || 'Not set',
-      requestTime: req.headers['x-request-time'] || 'Not set',
-    }));
-    
-    try {
-      const { username, password, bypassKey } = req.body;
-      console.log(`[AUTH] Emergency login request for username: ${username || 'Not set'}`);
-      
-      // Security check to prevent abuse - this is a dedicated endpoint
-      if (bypassKey !== "keosoko-special-login-bypass") {
-        console.log('[AUTH] Emergency login rejected: invalid bypass key');
-        return res.status(403).json({ error: "Invalid bypass key" });
-      }
-      
-      // This endpoint is STRICTLY for KeoSoko only
-      if (username !== "KeoSoko") {
-        console.log(`[AUTH] Emergency login rejected: username ${username} is not KeoSoko`);
-        return res.status(403).json({ error: "This endpoint is only for KeoSoko account" });
-      }
-      
-      // Find the KeoSoko user directly by exact username match
-      console.log('[AUTH] Looking up KeoSoko user in the database');
-      
-      // Use the storage interface to find KeoSoko with exact case match
-      console.log('[AUTH] Looking up KeoSoko user with exact case match');
-      let keoSokoUser = await storage.getUserByUsername("KeoSoko");
-      
-      if (!keoSokoUser) {
-        console.log('[AUTH] KeoSoko account not found with exact case match!');
-        
-        // For diagnostics only, try to find other usernames that might be similar
-        console.log('[AUTH] Checking if any similarly named accounts exist');
-        
-        // Diagnostics to check all users
-        try {
-          // Use the storage interface to get all usernames
-          const allKnownUsers = Array.from(
-            await Promise.all([
-              storage.getUserByUsername("KeoSoko"),
-              storage.getUserByUsername("keosoko"),
-              storage.getUserByUsername("kEoSoKo"),
-              storage.getUserByUsername("KEOSOKO"),
-              storage.getUserByUsername("testuser")
-            ])
-          ).filter(Boolean);
-          
-          console.log(`[AUTH] Found ${allKnownUsers.length} test accounts`);
-          
-          // Log the info for each test account
-          if (allKnownUsers.length > 0) {
-            allKnownUsers.forEach(user => {
-              console.log(`[AUTH] Test account: "${user?.username}" (ID: ${user?.id})`);
-            });
-          } else {
-            console.log('[AUTH] No test accounts found');
-          }
-        } catch (dbError) {
-          console.log('[AUTH] Error checking for similar usernames:', dbError);
-        }
-        
-        return res.status(404).json({ 
-          error: "KeoSoko account not found", 
-          message: "Could not find user 'KeoSoko' with exact case match" 
-        });
-      }
-      
-      console.log(`[AUTH] Found KeoSoko account with ID: ${keoSokoUser.id}`);
-      
-      // Verify the password is correct for this emergency path
-      if (password !== "password123") {
-        console.log(`[AUTH] Emergency login failed: Invalid password for KeoSoko`);
-        return res.status(401).json({ error: "Invalid password" });
-      }
-      
-      // Update last login timestamp
-      if (storage.updateLastLogin) {
-        await storage.updateLastLogin(keoSokoUser.id);
-        console.log(`[AUTH] Updated last login for KeoSoko (ID: ${keoSokoUser.id})`);
-      }
-      
-      // Clean any stale data
-      if (storage.updateUser) {
-        await storage.updateUser(keoSokoUser.id, {
-          failedLoginAttempts: 0,
-          accountLockedUntil: null
-        });
-        console.log(`[AUTH] Reset account status for KeoSoko`);
-      }
-      
-      // Generate a fresh JWT token with the correct user data
-      const { token, expiresIn } = generateJWT(keoSokoUser, true);
-      console.log(`[AUTH] Generated token for KeoSoko (ID: ${keoSokoUser.id})`);
-      
-      // Create a new auth token in the database
-      if (storage.createAuthToken) {
-        await storage.createAuthToken(keoSokoUser.id, 30); // 30-day token
-        console.log(`[AUTH] Created persistence token for KeoSoko`);
-      }
-      
-      // First, clear any existing session
-      if (req.session) {
-        req.logout((logoutErr) => {
-          if (logoutErr) {
-            console.log('[AUTH] Warning: Failed to clear session during emergency login:', logoutErr);
-          } else {
-            console.log('[AUTH] Successfully cleared existing session');
-          }
-          
-          // Now regenerate the session with a new ID
-          req.session.regenerate((regenerateErr) => {
-            if (regenerateErr) {
-              console.log(`[AUTH] Session regeneration error: ${regenerateErr}`);
-              return next(regenerateErr);
-            }
-            
-            console.log(`[AUTH] Session regenerated with new ID: ${req.sessionID}`);
-            
-            // Now login with the new session
-            req.login(keoSokoUser, (loginErr) => {
-              if (loginErr) {
-                console.log(`[AUTH] Login failed after session regeneration: ${loginErr}`);
-                return next(loginErr);
-              }
-              
-              console.log(`[AUTH] Emergency login successful for KeoSoko (ID: ${keoSokoUser.id})`);
-              console.log('[AUTH] ======== EMERGENCY LOGIN SUCCESSFUL ========');
-              
-              // Return user data and token
-              res.status(200).json({
-                user: {
-                  ...keoSokoUser,
-                  username: "KeoSoko", // Ensure username is explicitly set
-                  id: keoSokoUser.id,  // Ensure ID is explicitly set
-                },
-                token,
-                expiresIn,
-                emergency: true,
-                timestamp: new Date().toISOString(),
-                verification: {
-                  username: "KeoSoko",
-                  userId: keoSokoUser.id
-                },
-                message: "Emergency login successful for KeoSoko"
-              });
-            });
-          });
-        });
-      } else {
-        // If session doesn't exist for some reason, just return the token
-        console.log('[AUTH] No session found, returning token only');
-        res.status(200).json({
-          user: keoSokoUser,
-          token,
-          expiresIn,
-          emergency: true,
-          noSession: true
-        });
-      }
-    } catch (error) {
-      console.error('[AUTH] Emergency login error:', error);
-      console.log('[AUTH] ======== EMERGENCY LOGIN FAILED ========');
-      next(error);
-    }
-  });
-  
   // Generate new JWT token when already authenticated
-  app.post("/api/token", (req: Request, res: Response) => {
+  app.post("/api/token", async (req: Request, res: Response) => {
     console.log('[AUTH] Token refresh request received');
     
     if (!isAuthenticated(req)) {
@@ -1652,18 +1493,32 @@ export function setupAuth(app: Express) {
     
     const user = getUser(req)!;
     console.log(`[AUTH] Generating new token for user: ${user.username} (${user.id})`);
-    
-    const { token, expiresIn } = generateJWT(user);
-    
-    // Create auth token in database if supported
-    if (storage.createAuthToken) {
-      storage.createAuthToken(user.id, 1).catch(err => {
-        log(`Failed to create auth token: ${err}`, 'auth');
-      });
+
+    // Older emergency and normal tokens for this account are indistinguishable.
+    // Do not turn either into a fresh credential that outlives the old token.
+    if (req.headers.authorization && !req.jwtSessionId && user.username.toLowerCase() === 'keosoko') {
+      return res.status(403).json({ error: "Legacy token cannot be refreshed", message: "Please sign in again to refresh your session." });
     }
     
-    console.log('[AUTH] Token refreshed successfully');
-    res.json({ token, expiresIn });
+    try {
+      // Reuse a tracked session so refreshes do not count as additional devices.
+      // A bearer takes precedence over a cookie, including when it is a legacy token.
+      const sessionId = req.headers.authorization ? req.jwtSessionId : (req.session as any)?.authTokenId;
+      const { token, expiresIn, jti } = generateJWT(user, false, sessionId);
+      if (sessionId) {
+        if (!storage.renewAuthToken) throw new Error("Authentication persistence is unavailable");
+        const renewed = await storage.renewAuthToken(user.id, jti, 1);
+        if (!renewed) return res.status(401).json({ error: "Session revoked", message: "Please sign in again." });
+      } else {
+        if (!storage.createAuthToken) throw new Error("Authentication persistence is unavailable");
+        await storage.createAuthToken(user.id, 1, jti);
+      }
+      console.log('[AUTH] Token refreshed successfully');
+      return res.json({ token, expiresIn });
+    } catch (err) {
+      log(`Failed to create auth token: ${err}`, 'auth');
+      return res.status(503).json({ error: "Token refresh unavailable", message: "Please try again." });
+    }
   });
   
   // Clean up expired tokens periodically if using database storage
